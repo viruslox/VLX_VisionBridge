@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from "svelte";
-  import { getStatus, toggleOutput, toggleLayer, setVolume, shutdown } from "./lib/api.js";
+  import { getStatus, toggleOutput, reloadChromium, toggleLayer, setLayerGeometry, setVolume, listMedia, shutdown } from "./lib/api.js";
   import Templates from "./lib/Templates.svelte";
   import SystemStatus from "./lib/SystemStatus.svelte";
 
@@ -8,18 +8,22 @@
     output: { active: false, resolution: "", fps: 0 },
     chromium: { active: false },
     overlay_server_active: false,
+    media_folder_path: "/opt/VLX_VisionBridge/media",
     resolution: "",
     framerate: 0,
     layers: [],
     system_usage: { cpu: 0, ram: 0, swap: 0 },
   });
+  let mediaItems = $state([]);
   let error = $state("");
   let busy = $state(false);
   let tab = $state("control"); // "control" | "templates"
   let poll;
 
-  // local edit buffers so typing a path / dragging volume doesn't fight the poll
+  // local edit buffers so typing a path / dragging volume / editing geometry doesn't fight the poll
   let pathEdit = $state({});
+  let openGeomLayer = $state(null);
+  let geomEdit = $state({ x: "", y: "", width: "", height: "" });
 
   async function refresh() {
     try {
@@ -30,8 +34,18 @@
     }
   }
 
+  async function loadMedia() {
+    try {
+      const m = await listMedia();
+      mediaItems = m.items || [];
+    } catch (_) {
+      mediaItems = [];
+    }
+  }
+
   onMount(() => {
     refresh();
+    loadMedia();
     poll = setInterval(refresh, 3000);
   });
   onDestroy(() => clearInterval(poll));
@@ -40,6 +54,17 @@
     busy = true;
     try {
       await toggleOutput(!status.output.active);
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  async function onReloadChromium() {
+    busy = true;
+    try {
+      await reloadChromium();
       await refresh();
     } catch (e) {
       error = e.message || String(e);
@@ -63,7 +88,6 @@
     if (path === undefined) return;
     busy = true;
     try {
-      // enabling with an explicit path sets it; keep current active state
       await toggleLayer(layer.index, layer.active, path);
       delete pathEdit[layer.index];
       await refresh();
@@ -71,6 +95,84 @@
       error = e.message || String(e);
     }
     busy = false;
+  }
+
+  async function onQuickWebRTC(layer) {
+    const streamName = prompt("Enter MediaMTX stream path name (e.g. cameraman_01):", "cameraman_01");
+    if (!streamName || !streamName.trim()) return;
+    const baseDir = status.media_folder_path || "/opt/VLX_VisionBridge/media";
+    const fullUrl = `${baseDir.replace(/\/$/, "")}/webrtc.html?stream=${encodeURIComponent(streamName.trim())}`;
+    busy = true;
+    try {
+      await toggleLayer(layer.index, layer.active, fullUrl);
+      delete pathEdit[layer.index];
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  function toggleGeomEditor(layer) {
+    if (openGeomLayer === layer.index) {
+      openGeomLayer = null;
+      return;
+    }
+    openGeomLayer = layer.index;
+    geomEdit = {
+      x: layer.x !== null && layer.x !== undefined ? String(layer.x) : "",
+      y: layer.y !== null && layer.y !== undefined ? String(layer.y) : "",
+      width: layer.width !== null && layer.width !== undefined ? String(layer.width) : "",
+      height: layer.height !== null && layer.height !== undefined ? String(layer.height) : "",
+    };
+  }
+
+  function parseOptionalInt(str) {
+    const s = String(str ?? "").trim();
+    if (s === "") return null;
+    const n = parseInt(s, 10);
+    return isNaN(n) ? null : n;
+  }
+
+  async function onApplyGeometry(layerIndex) {
+    busy = true;
+    try {
+      await setLayerGeometry(
+        layerIndex,
+        parseOptionalInt(geomEdit.x),
+        parseOptionalInt(geomEdit.y),
+        parseOptionalInt(geomEdit.width),
+        parseOptionalInt(geomEdit.height)
+      );
+      openGeomLayer = null;
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  async function onResetFullscreen(layerIndex) {
+    busy = true;
+    try {
+      await setLayerGeometry(layerIndex, null, null, null, null);
+      openGeomLayer = null;
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  function formatGeomBadge(layer) {
+    const hasSize = layer.width != null || layer.height != null;
+    const hasPos = layer.x != null || layer.y != null;
+    if (!hasSize && !hasPos) return "Fullscreen";
+    const w = layer.width != null ? layer.width : "100%";
+    const h = layer.height != null ? layer.height : "100%";
+    const x = layer.x != null ? layer.x : 0;
+    const y = layer.y != null ? layer.y : 0;
+    return `${w}×${h} @ ${x},${y}`;
   }
 
   async function onVolume(layer, value) {
@@ -127,41 +229,79 @@
         <span class="meta">
           canvas {status.resolution} @ {status.framerate}fps · overlay server {status.overlay_server_active ? "up" : "down"}
         </span>
+        <button class="toggle" disabled={busy} onclick={onReloadChromium} title="Restart the headless Chromium DOM compositor without dropping GStreamer output">
+          Reload Chromium
+        </button>
       </div>
     </section>
 
     <section class="card">
       <h2>Z-Layers</h2>
+      <datalist id="vb-media-list">
+        {#each mediaItems as item}
+          <option value={item}></option>
+        {/each}
+      </datalist>
       <div class="layers">
         {#each status.layers as layer (layer.index)}
-          <div class="layer">
-            <button
-              class="toggle mini"
-              class:active={layer.active}
-              disabled={busy}
-              onclick={() => onLayerToggle(layer)}
-              title={layer.active ? "active" : "inactive"}
-            >
-              Z{layer.index}
-            </button>
-            <input
-              class="path"
-              type="text"
-              value={pathEdit[layer.index] ?? layer.path}
-              oninput={(e) => (pathEdit[layer.index] = e.target.value)}
-              onblur={() => onLayerPath(layer)}
-              onkeydown={(e) => e.key === "Enter" && onLayerPath(layer)}
-              placeholder="path / url"
-            />
-            <input
-              class="vol"
-              type="range"
-              min="0"
-              max="100"
-              value={layer.volume}
-              oninput={(e) => onVolume(layer, e.target.value)}
-            />
-            <span class="volval">{layer.volume}</span>
+          <div class="layer-block">
+            <div class="layer">
+              <button
+                class="toggle mini"
+                class:active={layer.active}
+                disabled={busy}
+                onclick={() => onLayerToggle(layer)}
+                title={layer.active ? "active" : "inactive"}
+              >
+                Z{layer.index}
+              </button>
+              <input
+                class="path"
+                type="text"
+                list="vb-media-list"
+                value={pathEdit[layer.index] ?? layer.path}
+                oninput={(e) => (pathEdit[layer.index] = e.target.value)}
+                onblur={() => onLayerPath(layer)}
+                onkeydown={(e) => e.key === "Enter" && onLayerPath(layer)}
+                placeholder="path / url / folder"
+              />
+              <button
+                class="helper-btn"
+                disabled={busy}
+                onclick={() => onQuickWebRTC(layer)}
+                title="Quick-fill WebRTC WHEP stream path (webrtc.html?stream=...)"
+              >
+                WebRTC
+              </button>
+              <button
+                class="geom-btn"
+                class:sel={openGeomLayer === layer.index}
+                disabled={busy}
+                onclick={() => toggleGeomEditor(layer)}
+                title="Configure layer position (X, Y) and size (Width, Height)"
+              >
+                {formatGeomBadge(layer)}
+              </button>
+              <input
+                class="vol"
+                type="range"
+                min="0"
+                max="100"
+                value={layer.volume}
+                oninput={(e) => onVolume(layer, e.target.value)}
+              />
+              <span class="volval">{layer.volume}</span>
+            </div>
+            {#if openGeomLayer === layer.index}
+              <div class="geom-editor">
+                <label>X <input type="number" placeholder="0" bind:value={geomEdit.x} /></label>
+                <label>Y <input type="number" placeholder="0" bind:value={geomEdit.y} /></label>
+                <label>W <input type="number" placeholder="100%" bind:value={geomEdit.width} /></label>
+                <label>H <input type="number" placeholder="100%" bind:value={geomEdit.height} /></label>
+                <button class="toggle active" disabled={busy} onclick={() => onApplyGeometry(layer.index)}>Apply</button>
+                <button disabled={busy} onclick={() => onResetFullscreen(layer.index)}>Fullscreen</button>
+              </div>
+            {/if}
           </div>
         {/each}
       </div>
@@ -261,11 +401,52 @@
     flex-direction: column;
     gap: 0.4rem;
   }
+  .layer-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
   .layer {
     display: grid;
-    grid-template-columns: auto 1fr 160px auto;
+    grid-template-columns: auto 1fr auto auto 140px auto;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .helper-btn,
+  .geom-btn {
+    font-size: 0.75rem;
+    padding: 0.3rem 0.55rem;
+    white-space: nowrap;
+  }
+  .geom-btn.sel {
+    border-color: #646cff;
+    color: #646cff;
+  }
+  .geom-editor {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.6rem;
+    padding: 0.45rem 0.65rem;
+    margin-left: 52px;
+    border-radius: 8px;
+    background: rgba(128, 128, 128, 0.1);
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    font-size: 0.8rem;
+  }
+  .geom-editor label {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+  .geom-editor input {
+    width: 72px;
+    padding: 0.25rem 0.4rem;
+    border-radius: 5px;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    background: transparent;
+    color: inherit;
+    font-size: 0.8rem;
   }
   .path {
     padding: 0.3rem 0.5rem;

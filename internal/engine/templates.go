@@ -138,36 +138,90 @@ func (pm *ProcessManager) ApplyChromiumTemplateYAML(templateData []byte) error {
 		return fmt.Errorf("template has no chromium_source block")
 	}
 
-	configMutex.Lock()
-	defer configMutex.Unlock()
+	return pm.mutateConfigYAML(func(node *yaml.Node) error {
+		liveChrom := findChromiumSourceNode(node)
+		if liveChrom == nil {
+			return fmt.Errorf("live config has no input.chromium_source block")
+		}
+		liveChrom.Content = templateChrom.Content
+		return nil
+	})
+}
 
-	configPath := resolveConfigPath()
-	data, err := os.ReadFile(configPath)
+// FileTemplateMeta describes a valid chromium_source template file discovered
+// in the VisionBridge configuration directory.
+type FileTemplateMeta struct {
+	Name      string
+	FileName  string
+	UpdatedAt string
+}
+
+// ReadTemplateFile reads and validates a template file from the VisionBridge
+// configuration directory by template name or filename.
+func (pm *ProcessManager) ReadTemplateFile(name string) ([]byte, error) {
+	fileName, err := TemplateFileName(name)
 	if err != nil {
-		return fmt.Errorf("read config: %w", err)
+		return nil, err
 	}
+	configDir := filepath.Dir(resolveConfigPath())
+	candidates := []string{filepath.Join(configDir, fileName)}
+	rawBase := filepath.Base(strings.TrimSpace(name))
+	if rawBase != fileName && rawBase != "." && rawBase != ".." {
+		candidates = append(candidates, filepath.Join(configDir, rawBase))
+	}
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var node yaml.Node
+		if yaml.Unmarshal(data, &node) == nil && findChromiumSourceNode(&node) != nil {
+			return data, nil
+		}
+	}
+	return nil, fmt.Errorf("template file %q not found", name)
+}
 
-	var node yaml.Node
-	if err := yaml.Unmarshal(data, &node); err != nil {
-		return fmt.Errorf("parse config: %w", err)
-	}
-	liveChrom := findChromiumSourceNode(&node)
-	if liveChrom == nil {
-		return fmt.Errorf("live config has no input.chromium_source block")
-	}
-	liveChrom.Content = templateChrom.Content
-
-	out, err := yaml.Marshal(&node)
+// ListFileTemplates scans the VisionBridge configuration directory for .yaml/.yml
+// files containing a valid chromium_source block.
+func (pm *ProcessManager) ListFileTemplates() []FileTemplateMeta {
+	configDir := filepath.Dir(resolveConfigPath())
+	entries, err := os.ReadDir(configDir)
 	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
+		return nil
 	}
-	tmpFile := configPath + ".tmp"
-	if err := os.WriteFile(tmpFile, out, 0644); err != nil {
-		return fmt.Errorf("write temp config: %w", err)
+	var out []FileTemplateMeta
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		fname := e.Name()
+		lower := strings.ToLower(fname)
+		if !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml") {
+			continue
+		}
+		if _, err := TemplateFileName(fname); err != nil {
+			continue
+		}
+		fullPath := filepath.Join(configDir, fname)
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		var node yaml.Node
+		if yaml.Unmarshal(data, &node) != nil || findChromiumSourceNode(&node) == nil {
+			continue
+		}
+		updatedAt := ""
+		if info, err := e.Info(); err == nil {
+			updatedAt = info.ModTime().UTC().Format("2006-01-02 15:04:05")
+		}
+		logicalName := strings.TrimSuffix(strings.TrimSuffix(fname, ".yaml"), ".yml")
+		out = append(out, FileTemplateMeta{
+			Name:      logicalName,
+			FileName:  fname,
+			UpdatedAt: updatedAt,
+		})
 	}
-	if err := os.Rename(tmpFile, configPath); err != nil {
-		os.Remove(tmpFile)
-		return fmt.Errorf("rename temp config: %w", err)
-	}
-	return nil
+	return out
 }

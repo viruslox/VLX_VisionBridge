@@ -41,26 +41,105 @@ func getEligibleUsers() []string {
 
 func addMissingKeys(dest, tmpl *yaml.Node) {
 	if tmpl.Kind == yaml.MappingNode && dest.Kind == yaml.MappingNode {
+		if len(tmpl.Content) == 0 {
+			return
+		}
 		destMap := make(map[string]int, len(dest.Content)/2)
-		for j := 0; j < len(dest.Content); j += 2 {
+		for j := 0; j+1 < len(dest.Content); j += 2 {
 			destMap[dest.Content[j].Value] = j
 		}
 
-		for i := 0; i < len(tmpl.Content); i += 2 {
+		newContent := make([]*yaml.Node, 0, len(tmpl.Content))
+		for i := 0; i+1 < len(tmpl.Content); i += 2 {
 			tmplKey := tmpl.Content[i]
 			tmplVal := tmpl.Content[i+1]
 
 			if j, found := destMap[tmplKey.Value]; found {
+				dstKey := dest.Content[j]
+				dstVal := dest.Content[j+1]
 
-				if tmplVal.Kind == yaml.MappingNode && dest.Content[j+1].Kind == yaml.MappingNode {
-					addMissingKeys(dest.Content[j+1], tmplVal)
-
+				if tmplKey.HeadComment != "" {
+					dstKey.HeadComment = tmplKey.HeadComment
 				}
+				if tmplKey.LineComment != "" {
+					dstKey.LineComment = tmplKey.LineComment
+				}
+				if tmplKey.FootComment != "" {
+					dstKey.FootComment = tmplKey.FootComment
+				}
+
+				if tmplVal.Kind == yaml.MappingNode && dstVal.Kind == yaml.MappingNode {
+					addMissingKeys(dstVal, tmplVal)
+				} else if tmplVal.LineComment != "" && dstVal.LineComment == "" {
+					dstVal.LineComment = tmplVal.LineComment
+				}
+				newContent = append(newContent, dstKey, dstVal)
 			} else {
-				dest.Content = append(dest.Content, tmplKey, tmplVal)
+				newContent = append(newContent, tmplKey, tmplVal)
+			}
+		}
+		dest.Content = newContent
+	}
+}
+
+func extractKeyValKey(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", false
+	}
+	idx := strings.IndexByte(trimmed, '=')
+	if idx <= 0 {
+		return "", false
+	}
+	key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(trimmed[:idx]), "export "))
+	if key == "" || strings.ContainsAny(key, " \t:") {
+		return "", false
+	}
+	return key, true
+}
+
+func mergeKeyValueContent(templateStr, targetStr string) string {
+	targetLines := strings.Split(strings.ReplaceAll(targetStr, "\r\n", "\n"), "\n")
+	userLinesByKey := make(map[string]string)
+	for _, l := range targetLines {
+		if key, ok := extractKeyValKey(l); ok {
+			if _, exists := userLinesByKey[key]; !exists {
+				userLinesByKey[key] = l
 			}
 		}
 	}
+
+	tmplLines := strings.Split(strings.ReplaceAll(templateStr, "\r\n", "\n"), "\n")
+	outLines := make([]string, 0, len(tmplLines))
+	for _, l := range tmplLines {
+		if key, ok := extractKeyValKey(l); ok {
+			if userLine, exists := userLinesByKey[key]; exists {
+				outLines = append(outLines, userLine)
+			} else {
+				outLines = append(outLines, l)
+			}
+		} else {
+			outLines = append(outLines, l)
+		}
+	}
+
+	res := strings.Join(outLines, "\n")
+	if !strings.HasSuffix(res, "\n") {
+		res += "\n"
+	}
+	return res
+}
+
+func copyKeyValueTemplate(templateContent []byte, destPath string) error {
+	if _, err := os.Stat(destPath); os.IsNotExist(err) {
+		return os.WriteFile(destPath, templateContent, 0600)
+	}
+	existingContent, err := os.ReadFile(destPath)
+	if err != nil {
+		return err
+	}
+	merged := mergeKeyValueContent(string(templateContent), string(existingContent))
+	return os.WriteFile(destPath, []byte(merged), 0600)
 }
 
 func copyTemplate(templateContent []byte, destPath string) error {
@@ -144,14 +223,10 @@ func setupConfig(etcDir string) {
 	fmt.Println("Configured settings template at", configPath)
 
 	frontendConfigPath := filepath.Join(etcDir, "frontend.settings")
-	if _, err := os.Stat(frontendConfigPath); os.IsNotExist(err) {
-		if err := os.WriteFile(frontendConfigPath, configs.FrontendSettingsTemplate, 0600); err != nil {
-			log.Fatalf("Failed to handle frontend.settings: %v", err)
-		}
-		fmt.Println("Configured frontend settings template at", frontendConfigPath)
-	} else {
-		fmt.Println("Frontend settings already exist at", frontendConfigPath)
+	if err := copyKeyValueTemplate(configs.FrontendSettingsTemplate, frontendConfigPath); err != nil {
+		log.Fatalf("Failed to handle frontend.settings: %v", err)
 	}
+	fmt.Println("Configured frontend settings at", frontendConfigPath)
 }
 
 func promptChromiumInstall() {
@@ -388,6 +463,9 @@ func Install() {
 		log.Printf("Warning: Failed to autoremove packages: %v", err)
 	}
 
+	// CRITICAL AUDIO CONSTRAINT: Do NOT remove disable-linger across all system users.
+	// Any user with systemd lingering enabled can spawn background user audio daemons
+	// that conflict with and destabilize VisionBridge's isolated PulseAudio loopback.
 	for _, u := range users {
 		_ = exec.Command("loginctl", "disable-linger", u).Run()
 	}

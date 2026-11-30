@@ -7,6 +7,7 @@ type OutputSettings struct {
 	Resolution      string   `yaml:"resolution"`
 	FPS             int      `yaml:"fps"`
 	VideoBitrate    string   `yaml:"video_bitrate"`
+	VideoPreset     string   `yaml:"video_preset" json:"video_preset"`
 	AudioBitrate    string   `yaml:"audio_bitrate"`
 	AudioSampleRate int      `yaml:"audio_sample_rate" json:"audio_sample_rate"`
 	Destinations    []string `yaml:"destinations"`
@@ -128,8 +129,6 @@ type InputSettings struct {
 	Framerate           int            `yaml:"framerate" json:"framerate"`
 	CarouselDelay       int            `yaml:"carousel_delay" json:"carousel_delay"`
 	CarouselShuffle     bool           `yaml:"carousel_shuffle" json:"carousel_shuffle"`
-	WebrtcPortMin       int            `yaml:"webrtc_port_min"`
-	WebrtcPortMax       int            `yaml:"webrtc_port_max"`
 	OverlayServerActive bool           `yaml:"overlay_server_active" json:"overlay_server_active"`
 	OverlayServerPort   int            `yaml:"overlay_server_port" json:"overlay_server_port"`
 	MediaFolderPath     string         `yaml:"media_folder_path" json:"media_folder_path"`

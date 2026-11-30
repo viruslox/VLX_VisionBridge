@@ -72,13 +72,13 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | FrameFlow | Frontend (Svelte) | `8080` | Control panel + telemetry WS `/ws` |
 | FrameFlow | MediaMTX ingest | SRT `8890` · RTMP `1935` · RTMPS `1936` · WebRTC `8889` · API `127.0.0.1:9997` | `cameraman` / `wificam` paths |
 | FrameFlow | gpsd | `1198` | local GPS daemon |
-| ChatBridge | Server (overlays + GPS ingest) | `8000` (test `8001`) | overlays, `POST /api/gps` |
+| ChatBridge | Server (overlays + GPS ingest) | `8000` | overlays, `POST /api/gps` |
 | ChatBridge | Control API | `127.0.0.1:8760` | management REST |
 | ChatBridge | Frontend (Svelte) | `8090` | GUI → control API |
 | ChatBridge | Connector | `/tmp/vlx_control.sock` | IPC **writer** → VisionBridge |
 | VisionBridge | Control API | `127.0.0.1:8770` | management REST |
 | VisionBridge | Frontend (Svelte) | `8091` | GUI → control API |
-| VisionBridge | Overlay/WS server | `50051` (WebRTC `50000–50050`) | Chromium DOM sync |
+| VisionBridge | Overlay/WS server | `50051` | Chromium DOM sync + `webrtc.html` WHEP player |
 | VisionBridge | Connector | `/tmp/vlx_control.sock` | IPC **listener** ← ChatBridge |
 | VisionBridge | MediaMTX egress | RTMP `1999` · RTMPS `1937` · SRT `8891` | `streamout` restream |
 
@@ -142,8 +142,8 @@ SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Se
 
 The service is fully configured via `visionbridge.settings` (default `/opt/VLX_VisionBridge/etc/visionbridge.settings`; overridable by `CONFIG_PATH` or a positional argument). A `Config Watcher` (`fsnotify`) monitors the file, and a diffing step selects the action:
 
-- **RequiresFilterUpdate** — layout property changes (X, Y, volume) follow the SSOT pattern (YAML write → watcher → WebSocket broadcast) for zero-CPU DOM manipulation.
-- **RequiresRestart** — structural changes (`resolution`, `active`, `destinations`) trigger a full GStreamer restart.
+- **RequiresFilterUpdate** — Z-layer property changes (`z0..z12` `active`, `path`, `x`, `y`, `width`, `height`, `volume`, and `input.bg_color`) follow the SSOT pattern (YAML write → watcher → WebSocket broadcast) for zero-CPU DOM manipulation without restarting GStreamer.
+- **RequiresRestart** — structural changes (`output.resolution`, `output.fps`, `output.video_bitrate`, `output.audio_bitrate`, `output.video_preset`, `output.destinations`, `input.resolution`, `input.framerate`, `chromium_source.active`) terminate the active `gst-launch-1.0` process so the supervisor loop immediately respawns it with the new encoding parameters.
 
 ## Input pipeline — HTML overlays (`chromium_source`)
 
@@ -179,7 +179,7 @@ SQLite (default `/opt/VLX_VisionBridge/var/visionbridge.db`) stores reusable sou
 
 ## Control API & Web GUI
 
-The `ControlAPI` is always-on and independent of the hot-swappable engine: Basic-Auth REST (`bind_address`, `port` default `8770`). The optional `frontend` binary embeds a Svelte 5 SPA and reverse-proxies to the control API (`frontend.settings`, GUI on `8091`).
+The `ControlAPI` is always-on and independent of the hot-swappable engine: Basic-Auth REST (`bind_address`, `port` default `8770`) exposing status, output toggle, Z-layer path/volume/geometry (`X,Y,W,H`), Chromium hot-reload (`POST /api/chromium/reload`), media folder discovery (`GET /api/media`), and bidirectional SQLite ↔ `.yaml` disk template management. The optional `frontend` binary embeds a Svelte 5 SPA and reverse-proxies to the control API (`frontend.settings`, GUI on `8091`).
 
 ## Security
 

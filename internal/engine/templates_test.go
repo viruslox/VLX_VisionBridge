@@ -82,4 +82,28 @@ input:
 	hasFile, fileName = pm.HasTemplateFile("camera1")
 	assert.True(t, hasFile)
 	assert.Equal(t, "camera1.yaml", fileName)
+
+	// 7. Verify ListFileTemplates and ReadTemplateFile
+	fileTemplates := pm.ListFileTemplates()
+	require.Len(t, fileTemplates, 1)
+	assert.Equal(t, "camera1", fileTemplates[0].Name)
+	assert.Equal(t, "camera1.yaml", fileTemplates[0].FileName)
+
+	readBack, err := pm.ReadTemplateFile("camera1")
+	require.NoError(t, err)
+	assert.Equal(t, string(snapshot), string(readBack))
+
+	// 8. Verify SetLayerGeometry (PiP coordinates and reset to Fullscreen null)
+	x, y, w, h := 1400, 50, 480, 270
+	require.NoError(t, pm.SetLayerGeometry(0, &x, &y, &w, &h))
+	geomBytes, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(geomBytes), "z0_x: 1400")
+	assert.Contains(t, string(geomBytes), "z0_width: 480")
+
+	require.NoError(t, pm.SetLayerGeometry(0, nil, nil, nil, nil))
+	resetBytes, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(resetBytes), "z0_x: null")
+	assert.Contains(t, string(resetBytes), "z0_width: null")
 }

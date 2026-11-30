@@ -65,7 +65,7 @@ func TestDiffConfigs_Z12Path(t *testing.T) {
 	oldCfg := &models.Config{
 		Input: models.InputSettings{
 			ChromiumSource: models.ChromiumSource{
-				Active: true,
+				Active:  true,
 				Z12Path: "/old/path",
 			},
 		},
@@ -74,7 +74,7 @@ func TestDiffConfigs_Z12Path(t *testing.T) {
 	newCfg := &models.Config{
 		Input: models.InputSettings{
 			ChromiumSource: models.ChromiumSource{
-				Active: true,
+				Active:  true,
 				Z12Path: "/new/path",
 			},
 		},
@@ -82,7 +82,10 @@ func TestDiffConfigs_Z12Path(t *testing.T) {
 	}
 
 	diff := DiffConfigs(oldCfg, newCfg)
-	if !diff.RequiresRestart {
-		t.Errorf("Expected requiresRestart=true for Z12Path change, got %v", diff.RequiresRestart)
+	if diff.RequiresRestart {
+		t.Errorf("Expected requiresRestart=false for Z12Path DOM overlay change, got %v", diff.RequiresRestart)
+	}
+	if !diff.RequiresFilterUpdate {
+		t.Errorf("Expected requiresFilterUpdate=true for Z12Path DOM overlay change, got %v", diff.RequiresFilterUpdate)
 	}
 }

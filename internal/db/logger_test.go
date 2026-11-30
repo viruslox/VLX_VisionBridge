@@ -1,114 +1,54 @@
 package db
 
 import (
-	"fmt"
+	"strings"
 	"testing"
-
-	"github.com/DATA-DOG/go-sqlmock"
 )
 
-func TestLogStreamEvent(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
+func TestSetupTablesAndLogStreamEvent(t *testing.T) {
+	db := setupTestDB(t)
 	defer db.Close()
 
-	eventType := "test_event"
-	message := "test message"
-
-	mock.ExpectExec("INSERT INTO stream_logs").
-		WithArgs(eventType, message, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-
-	err = LogStreamEvent(db, eventType, message)
-	if err != nil {
-		t.Errorf("expected no error, but got: %v", err)
+	if err := SetupTables(db); err != nil {
+		t.Fatalf("SetupTables failed: %v", err)
 	}
 
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
+	if err := LogStreamEvent(db, "test_event", "test message"); err != nil {
+		t.Fatalf("LogStreamEvent failed: %v", err)
+	}
+
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM stream_logs WHERE event_type = ? AND message = ?", "test_event", "test message").Scan(&count); err != nil {
+		t.Fatalf("query stream_logs failed: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 logged event, got %d", count)
 	}
 }
 
 func TestLogStreamEvent_Error(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
+	db := setupTestDB(t)
 	defer db.Close()
 
-	eventType := "test_event"
-	message := "test message"
-
-	expectedErr := fmt.Errorf("some database error")
-
-	mock.ExpectExec("INSERT INTO stream_logs").
-		WithArgs(eventType, message, sqlmock.AnyArg()).
-		WillReturnError(expectedErr)
-
-	err = LogStreamEvent(db, eventType, message)
+	// Without SetupTables, stream_logs table does not exist
+	err := LogStreamEvent(db, "test_event", "test message")
 	if err == nil {
-		t.Error("expected an error, but got nil")
+		t.Fatal("expected an error when stream_logs table does not exist, got nil")
 	}
-
-	if err != nil {
-		expectedErrStr := fmt.Sprintf("failed to log stream event: %v", expectedErr)
-		if err.Error() != expectedErrStr {
-			t.Errorf("expected error %q, but got: %q", expectedErrStr, err.Error())
-		}
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
-	}
-}
-
-func TestSetupTables(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
-	defer db.Close()
-
-	mock.ExpectExec("CREATE TABLE IF NOT EXISTS stream_logs").
-		WillReturnResult(sqlmock.NewResult(0, 0))
-
-	err = SetupTables(db)
-	if err != nil {
-		t.Errorf("expected no error, but got: %v", err)
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
+	if !strings.Contains(err.Error(), "failed to log stream event:") {
+		t.Errorf("unexpected error message: %v", err)
 	}
 }
 
 func TestSetupTables_Error(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
-	defer db.Close()
+	db := setupTestDB(t)
+	_ = db.Close()
 
-	expectedErr := fmt.Errorf("some database error")
-
-	mock.ExpectExec("CREATE TABLE IF NOT EXISTS stream_logs").
-		WillReturnError(expectedErr)
-
-	err = SetupTables(db)
+	err := SetupTables(db)
 	if err == nil {
-		t.Error("expected an error, but got nil")
+		t.Fatal("expected error on closed database, got nil")
 	}
-
-	if err != nil {
-		expectedErrStr := fmt.Sprintf("failed to create stream_logs table: %v", expectedErr)
-		if err.Error() != expectedErrStr {
-			t.Errorf("expected error %q, but got: %q", expectedErrStr, err.Error())
-		}
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
+	if !strings.Contains(err.Error(), "failed to create stream_logs table:") {
+		t.Errorf("unexpected error message: %v", err)
 	}
 }

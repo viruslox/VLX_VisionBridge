@@ -1,145 +1,154 @@
+# VLX VisionBridge — Master Configuration Template
+# Note: Keys are preserved and merged automatically during upgrades (user values are never overwritten).
+
 database:
-  dsn: "/opt/VLX_VisionBridge/var/visionbridge.db" # The Data Source Name or path to the SQLite database file.
+  dsn: "/opt/VLX_VisionBridge/var/visionbridge.db" # Path to the SQLite database file (stores layout templates and runtime logs).
 
 connector:
-  ipc_control_in: true                  # Boolean to enable or disable IPC control socket.
-  group: "visionbridge"                 # The user group assigned to the control socket for permission access.
-  control_socket: "/tmp/vlx_control.sock" # The file path for the Unix domain control socket.
+  ipc_control_in: true                  # Enable inbound IPC control socket listener (receives real-time commands from VLX_ChatBridge).
+  group: "visionbridge"                 # System group assigned to the Unix domain socket (0770) for cross-service permission access.
+  control_socket: "/tmp/vlx_control.sock" # File path for the Unix domain control socket.
 
 output:
-  active: true                          # Boolean to toggle the streaming output state.
-  resolution: "1920x1080"               # The final scaled output resolution (e.g., "1920x1080").
-  fps: 30                               # Target frames per second.
-  video_bitrate: "8000k"                # Target video encoding bitrate.
-  audio_bitrate: "160k"                 # Target audio encoding bitrate.
-  audio_sample_rate: 44100              # Target audio sample rate.
+  active: true                          # Toggle the GStreamer egress encoding pipeline on/off.
+  resolution: "1920x1080"               # Final scaled output resolution (e.g., "1920x1080", "1280x720").
+  fps: 30                               # Target output frames per second (keyframe interval key-int-max is dynamically set to fps * 2).
+  video_bitrate: "8000k"                # Target H.264 video encoding bitrate (e.g., "6000k", "8000k").
+  video_preset: "veryfast"              # GStreamer x264enc speed-preset ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium").
+  audio_bitrate: "160k"                 # Target AAC audio encoding bitrate (e.g., "128k", "160k").
+  audio_sample_rate: 44100              # Target audio sample rate in Hz (e.g., 44100 or 48000).
   destinations:
-    - "rtmp://127.0.0.1:1999/streamout" # Destination URI to push the stream to.
+    - "rtmp://127.0.0.1:1999/streamout" # Output RTMP URI(s) (default points to the local MediaMTX egress sidecar).
 
 input:
-  bg_color: "black"        # Global canvas background color
-  resolution: "1920x1080"  # Master canvas size
-  framerate: 30                         # The processing framerate for inputs.
-  carousel_delay: 5        # Delay in seconds between static images in carousel mode
-  carousel_shuffle: true   # true = shuffle (random, no repeats until folder exhausted); false = natural/alphabetical order
-  
-  webrtc_port_min: 50000   # UDP ports for inbound WebRTC streams
-  webrtc_port_max: 50050                # Maximum ephemeral UDP port for WebRTC signaling.
+  bg_color: "black"                     # Global Chromium canvas background color (CSS color name or hex).
+  resolution: "1920x1080"               # Master Xvfb/Chromium canvas resolution prior to output scaling.
+  framerate: 30                         # Capture framerate for ximagesrc on Xvfb display :99.
+  carousel_delay: 5                     # Delay in seconds between static images when a Z-layer points to a directory.
+  carousel_shuffle: true                # true = randomized shuffle without repeats until folder exhausted; false = alphabetical order.
 
-  overlay_server_active: true           # Boolean to enable the internal Web/WebSocket server.
-  overlay_server_port: 50051            # Port for the internal Web/WebSocket server.
-  media_folder_path: "/opt/VLX_VisionBridge/media" # Base path for the media directory to serve static assets.
+  overlay_server_active: true           # Enable the internal HTTP/WebSocket compositor server (serves DOM canvas + webrtc.html WHEP player).
+  overlay_server_port: 50051            # TCP port for the internal HTTP/WebSocket compositor server.
+  media_folder_path: "/opt/VLX_VisionBridge/media" # Base directory for local media assets (exposed in the Web GUI media picker).
 
+  # Chromium DOM Scene Compositor (13 Z-Layers: Z0 = backmost background .. Z12 = topmost foreground)
+  # Changes to z0..z12 properties (active, path, width, height, x, y, volume) are synced live via WebSocket without restarting GStreamer.
+  # Setting width/height/x/y to null renders the layer Fullscreen across the master canvas.
+  # Supported path formats:
+  #   - Local media file:      "/opt/VLX_VisionBridge/media/intro.mp4"
+  #   - Local image/video dir: "/opt/VLX_VisionBridge/media/slides" (carousel mode)
+  #   - WebRTC WHEP stream:    "webrtc.html?stream=cameraman_01" (consumes MediaMTX WHEP on :8889)
+  #   - External/Local URL:    "http://127.0.0.1:8000/static/alerts_overlay.html"
   chromium_source:
-    active: true                        # Boolean to keep the entire Chromium layer active.
+    active: true                        # Master switch for the headless Chromium compositor engine.
 
-    z0_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z0_path: ""                         # File path, directory path, or URL for the media source.
-    z0_width: null                      # Width and height dimensions of the layer.
-    z0_height: null                     # Width and height dimensions of the layer.
-    z0_x: null                          # X and Y absolute layout coordinates of the layer.
-    z0_y: null                          # X and Y absolute layout coordinates of the layer.
-    z0_volume: 100                      # Volume (0-100) for native media elements.
+    z0_active: false                    # Enable/disable layer Z0 (background layer).
+    z0_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z0_width: null                      # Layer width in pixels (null = Fullscreen).
+    z0_height: null                     # Layer height in pixels (null = Fullscreen).
+    z0_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z0_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z0_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z1_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z1_path: "/opt/VLX_VisionBridge/media/intro.mp4" # File path, directory path, or URL for the media source.
-    z1_width: null                      # Width and height dimensions of the layer.
-    z1_height: null                     # Width and height dimensions of the layer.
-    z1_x: null                          # X and Y absolute layout coordinates of the layer.
-    z1_y: null                          # X and Y absolute layout coordinates of the layer.
-    z1_volume: 100                      # Volume (0-100) for native media elements.
+    z1_active: false                    # Enable/disable layer Z1.
+    z1_path: "/opt/VLX_VisionBridge/media/intro.mp4" # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z1_width: null                      # Layer width in pixels (null = Fullscreen).
+    z1_height: null                     # Layer height in pixels (null = Fullscreen).
+    z1_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z1_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z1_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z2_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z2_path: ""                         # File path, directory path, or URL for the media source.
-    z2_width: null                      # Width and height dimensions of the layer.
-    z2_height: null                     # Width and height dimensions of the layer.
-    z2_x: null                          # X and Y absolute layout coordinates of the layer.
-    z2_y: null                          # X and Y absolute layout coordinates of the layer.
-    z2_volume: 100                      # Volume (0-100) for native media elements.
+    z2_active: false                    # Enable/disable layer Z2.
+    z2_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z2_width: null                      # Layer width in pixels (null = Fullscreen).
+    z2_height: null                     # Layer height in pixels (null = Fullscreen).
+    z2_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z2_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z2_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z3_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z3_path: ""                         # File path, directory path, or URL for the media source.
-    z3_width: null                      # Width and height dimensions of the layer.
-    z3_height: null                     # Width and height dimensions of the layer.
-    z3_x: null                          # X and Y absolute layout coordinates of the layer.
-    z3_y: null                          # X and Y absolute layout coordinates of the layer.
-    z3_volume: 100                      # Volume (0-100) for native media elements.
+    z3_active: false                    # Enable/disable layer Z3.
+    z3_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z3_width: null                      # Layer width in pixels (null = Fullscreen).
+    z3_height: null                     # Layer height in pixels (null = Fullscreen).
+    z3_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z3_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z3_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z4_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z4_path: ""                         # File path, directory path, or URL for the media source.
-    z4_width: null                      # Width and height dimensions of the layer.
-    z4_height: null                     # Width and height dimensions of the layer.
-    z4_x: null                          # X and Y absolute layout coordinates of the layer.
-    z4_y: null                          # X and Y absolute layout coordinates of the layer.
-    z4_volume: 100                      # Volume (0-100) for native media elements.
+    z4_active: false                    # Enable/disable layer Z4.
+    z4_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z4_width: null                      # Layer width in pixels (null = Fullscreen).
+    z4_height: null                     # Layer height in pixels (null = Fullscreen).
+    z4_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z4_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z4_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z5_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z5_path: ""                         # File path, directory path, or URL for the media source.
-    z5_width: null                      # Width and height dimensions of the layer.
-    z5_height: null                     # Width and height dimensions of the layer.
-    z5_x: null                          # X and Y absolute layout coordinates of the layer.
-    z5_y: null                          # X and Y absolute layout coordinates of the layer.
-    z5_volume: 100                      # Volume (0-100) for native media elements.
+    z5_active: false                    # Enable/disable layer Z5.
+    z5_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z5_width: null                      # Layer width in pixels (null = Fullscreen).
+    z5_height: null                     # Layer height in pixels (null = Fullscreen).
+    z5_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z5_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z5_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z6_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z6_path: ""                         # File path, directory path, or URL for the media source.
-    z6_width: null                      # Width and height dimensions of the layer.
-    z6_height: null                     # Width and height dimensions of the layer.
-    z6_x: null                          # X and Y absolute layout coordinates of the layer.
-    z6_y: null                          # X and Y absolute layout coordinates of the layer.
-    z6_volume: 100                      # Volume (0-100) for native media elements.
+    z6_active: false                    # Enable/disable layer Z6.
+    z6_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z6_width: null                      # Layer width in pixels (null = Fullscreen).
+    z6_height: null                     # Layer height in pixels (null = Fullscreen).
+    z6_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z6_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z6_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z7_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z7_path: ""                         # File path, directory path, or URL for the media source.
-    z7_width: null                      # Width and height dimensions of the layer.
-    z7_height: null                     # Width and height dimensions of the layer.
-    z7_x: null                          # X and Y absolute layout coordinates of the layer.
-    z7_y: null                          # X and Y absolute layout coordinates of the layer.
-    z7_volume: 100                      # Volume (0-100) for native media elements.
+    z7_active: false                    # Enable/disable layer Z7.
+    z7_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z7_width: null                      # Layer width in pixels (null = Fullscreen).
+    z7_height: null                     # Layer height in pixels (null = Fullscreen).
+    z7_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z7_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z7_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z8_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z8_path: ""                         # File path, directory path, or URL for the media source.
-    z8_width: null                      # Width and height dimensions of the layer.
-    z8_height: null                     # Width and height dimensions of the layer.
-    z8_x: null                          # X and Y absolute layout coordinates of the layer.
-    z8_y: null                          # X and Y absolute layout coordinates of the layer.
-    z8_volume: 100                      # Volume (0-100) for native media elements.
+    z8_active: false                    # Enable/disable layer Z8.
+    z8_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z8_width: null                      # Layer width in pixels (null = Fullscreen).
+    z8_height: null                     # Layer height in pixels (null = Fullscreen).
+    z8_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z8_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z8_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z9_active: false                    # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z9_path: ""                         # File path, directory path, or URL for the media source.
-    z9_width: null                      # Width and height dimensions of the layer.
-    z9_height: null                     # Width and height dimensions of the layer.
-    z9_x: null                          # X and Y absolute layout coordinates of the layer.
-    z9_y: null                          # X and Y absolute layout coordinates of the layer.
-    z9_volume: 100                      # Volume (0-100) for native media elements.
+    z9_active: false                    # Enable/disable layer Z9.
+    z9_path: ""                         # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z9_width: null                      # Layer width in pixels (null = Fullscreen).
+    z9_height: null                     # Layer height in pixels (null = Fullscreen).
+    z9_x: null                          # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z9_y: null                          # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z9_volume: 100                      # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z10_active: false                   # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z10_path: ""                        # File path, directory path, or URL for the media source.
-    z10_width: null                     # Width and height dimensions of the layer.
-    z10_height: null                    # Width and height dimensions of the layer.
-    z10_x: null                         # X and Y absolute layout coordinates of the layer.
-    z10_y: null                         # X and Y absolute layout coordinates of the layer.
-    z10_volume: 100                     # Volume (0-100) for native media elements.
+    z10_active: false                   # Enable/disable layer Z10.
+    z10_path: ""                        # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z10_width: null                     # Layer width in pixels (null = Fullscreen).
+    z10_height: null                    # Layer height in pixels (null = Fullscreen).
+    z10_x: null                         # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z10_y: null                         # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z10_volume: 100                     # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z11_active: false                   # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z11_path: ""                        # File path, directory path, or URL for the media source.
-    z11_width: null                     # Width and height dimensions of the layer.
-    z11_height: null                    # Width and height dimensions of the layer.
-    z11_x: null                         # X and Y absolute layout coordinates of the layer.
-    z11_y: null                         # X and Y absolute layout coordinates of the layer.
-    z11_volume: 100                     # Volume (0-100) for native media elements.
+    z11_active: false                   # Enable/disable layer Z11.
+    z11_path: ""                        # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z11_width: null                     # Layer width in pixels (null = Fullscreen).
+    z11_height: null                    # Layer height in pixels (null = Fullscreen).
+    z11_x: null                         # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z11_y: null                         # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z11_volume: 100                     # Audio volume (0-100) for video/WebRTC elements in this layer.
 
-    z12_active: false                   # Boolean to enable/disable a specific layer (e.g., `z0_active`).
-    z12_path: ""                        # File path, directory path, or URL for the media source.
-    z12_width: null                     # Width and height dimensions of the layer.
-    z12_height: null                    # Width and height dimensions of the layer.
-    z12_x: null                         # X and Y absolute layout coordinates of the layer.
-    z12_y: null                         # X and Y absolute layout coordinates of the layer.
-    z12_volume: 100                     # Volume (0-100) for native media elements.
+    z12_active: false                   # Enable/disable layer Z12 (topmost foreground overlay).
+    z12_path: ""                        # Media file path, folder path, URL, or "webrtc.html?stream=<name>".
+    z12_width: null                     # Layer width in pixels (null = Fullscreen).
+    z12_height: null                    # Layer height in pixels (null = Fullscreen).
+    z12_x: null                         # Horizontal offset from left in pixels (null = 0 / Fullscreen).
+    z12_y: null                         # Vertical offset from top in pixels (null = 0 / Fullscreen).
+    z12_volume: 100                     # Audio volume (0-100) for video/WebRTC elements in this layer.
 
 control_api:
-  enable: true                          # Boolean to enable or disable the control API.
-  bind_address: "127.0.0.1"             # The IP address to bind the API to.
-  port: "8770"                          # The port to bind the API to.
-  user: "visionbridge"                  # The Basic Auth username for the API.
-  pass: "changeme"                      # The Basic Auth password for the API.
+  enable: true                          # Enable the always-on management HTTP Control API.
+  bind_address: "127.0.0.1"             # Local IP address to bind the Control API to (keep on 127.0.0.1 behind the frontend proxy).
+  port: "8770"                          # TCP port for the Control API.
+  user: "visionbridge"                  # HTTP Basic Auth username for the Control API.
+  pass: "changeme"                      # HTTP Basic Auth password for the Control API.

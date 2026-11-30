@@ -15,6 +15,7 @@ type templateNameReq struct {
 type templateListItem struct {
 	Name      string `json:"name"`
 	UpdatedAt string `json:"updated_at"`
+	InDB      bool   `json:"in_db"`
 	HasFile   bool   `json:"has_file"`
 	FileName  string `json:"file_name,omitempty"`
 }
@@ -26,18 +27,41 @@ func (s *Server) handleTemplatesList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]templateListItem, 0, len(metas))
+	seenFiles := make(map[string]bool)
+
 	for _, m := range metas {
 		hasFile, fileName := false, ""
 		if s.pm != nil {
 			hasFile, fileName = s.pm.HasTemplateFile(m.Name)
 		}
+		if hasFile && fileName != "" {
+			seenFiles[strings.ToLower(fileName)] = true
+		}
 		items = append(items, templateListItem{
 			Name:      m.Name,
 			UpdatedAt: m.UpdatedAt,
+			InDB:      true,
 			HasFile:   hasFile,
 			FileName:  fileName,
 		})
 	}
+
+	// Merge any valid .yaml/.yml template files present on disk that are not yet in the DB
+	if s.pm != nil {
+		for _, ft := range s.pm.ListFileTemplates() {
+			if seenFiles[strings.ToLower(ft.FileName)] {
+				continue
+			}
+			items = append(items, templateListItem{
+				Name:      ft.Name,
+				UpdatedAt: ft.UpdatedAt,
+				InDB:      false,
+				HasFile:   true,
+				FileName:  ft.FileName,
+			})
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{"templates": items})
 }
 
@@ -79,18 +103,48 @@ func (s *Server) handleTemplateSaveFile(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "file_name": fileName})
 }
 
-// handleTemplateApply materializes a stored template into the live settings file.
+// handleTemplateImportFile imports a file-only template from the VisionBridge
+// configuration directory into the SQLite templates database.
+func (s *Server) handleTemplateImportFile(w http.ResponseWriter, r *http.Request) {
+	name, ok := decodeTemplateName(w, r)
+	if !ok {
+		return
+	}
+	data, err := s.pm.ReadTemplateFile(name)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	logicalName := strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
+	if err := db.SaveTemplate(s.db, logicalName, string(data)); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleTemplateApply materializes a stored template (from DB or disk file) into the live settings file.
 func (s *Server) handleTemplateApply(w http.ResponseWriter, r *http.Request) {
 	name, ok := decodeTemplateName(w, r)
 	if !ok {
 		return
 	}
+	var templateBytes []byte
 	yamlStr, err := db.GetTemplate(s.db, name)
-	if err != nil {
+	if err == nil {
+		templateBytes = []byte(yamlStr)
+	} else if s.pm != nil {
+		fileBytes, fileErr := s.pm.ReadTemplateFile(name)
+		if fileErr != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		templateBytes = fileBytes
+	} else {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.pm.ApplyChromiumTemplateYAML([]byte(yamlStr)); err != nil {
+	if err := s.pm.ApplyChromiumTemplateYAML(templateBytes); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

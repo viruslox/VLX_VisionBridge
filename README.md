@@ -72,7 +72,7 @@ VisionBridge is a Cloud-Native "sidecar" compositor built on three pillars:
 ## Requirements
 
 - **Hardware:** multi-core CPU for GStreamer, adequate RAM for media buffering.
-- **Software:** modern Linux (e.g. Ubuntu 22.04), GStreamer 1.0 (good/bad/ugly + libav), Chromium, `pion/webrtc`.
+- **Software:** modern Linux (e.g. Debian / Ubuntu), GStreamer 1.0 (good/bad/ugly + libav), Chromium, Xvfb, PulseAudio.
 - **Network:** high-bandwidth, low-latency link for SRT/WebRTC ingest and simultaneous output.
 
 ```bash
@@ -124,15 +124,15 @@ VisionBridge is configured via a YAML settings file with five primary sections: 
 ### `output`
 - `active` — toggle streaming output.
 - `resolution` — final scaled output resolution.
-- `fps`, `video_bitrate`, `audio_bitrate`, `audio_sample_rate` — encode parameters.
+- `fps`, `video_bitrate`, `audio_bitrate`, `audio_sample_rate` — encode parameters (keyframe interval `key-int-max` is computed dynamically as `fps * 2`).
+- `video_preset` — GStreamer `x264enc` speed preset (default `veryfast`; options: `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`).
 - `destinations` — array of output URIs (default `rtmp://127.0.0.1:1999/streamout` → local MediaMTX).
 
 ### `input`
 - `bg_color`, `resolution` (master canvas), `framerate`.
 - `carousel_delay`, `carousel_shuffle` — directory-playback behaviour.
-- `webrtc_port_min` / `webrtc_port_max` — inbound WebRTC UDP range (default `50000–50050`).
-- `overlay_server_active` / `overlay_server_port` — internal Web/WebSocket server (default `50051`).
-- `media_folder_path` — base media directory.
+- `overlay_server_active` / `overlay_server_port` — internal Web/WebSocket server (default `50051`, serving the compositor canvas and `webrtc.html` WHEP player).
+- `media_folder_path` — base media directory (`/opt/VLX_VisionBridge/media`).
 - `chromium_source` — up to 13 DOM Z-layers (`Z0`–`Z12`), each with `z*_active`, `z*_path`, `z*_volume`, `z*_width`, `z*_height`, `z*_x`, `z*_y`.
 
 ### `control_api`

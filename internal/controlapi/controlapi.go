@@ -12,8 +12,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/user/VLX_VisionBridge/internal/engine"
@@ -50,13 +53,17 @@ func New(pm *engine.ProcessManager, dbConn *sql.DB, bindAddr, port, user, pass s
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/api/output", s.auth(s.handleOutput))
+	mux.HandleFunc("/api/chromium/reload", s.auth(s.handleChromiumReload))
 	mux.HandleFunc("/api/layer", s.auth(s.handleLayer))
+	mux.HandleFunc("/api/layer/geometry", s.auth(s.handleLayerGeometry))
 	mux.HandleFunc("/api/volume", s.auth(s.handleVolume))
+	mux.HandleFunc("/api/media", s.auth(s.handleMediaList))
 	mux.HandleFunc("/api/shutdown", s.auth(s.handleShutdown))
 
 	mux.HandleFunc("/api/templates", s.auth(s.handleTemplatesList))
 	mux.HandleFunc("/api/templates/save", s.auth(s.handleTemplateSave))
 	mux.HandleFunc("/api/templates/save-file", s.auth(s.handleTemplateSaveFile))
+	mux.HandleFunc("/api/templates/import-file", s.auth(s.handleTemplateImportFile))
 	mux.HandleFunc("/api/templates/apply", s.auth(s.handleTemplateApply))
 	mux.HandleFunc("/api/templates/delete", s.auth(s.handleTemplateDelete))
 
@@ -106,6 +113,10 @@ type layerStatus struct {
 	Active bool   `json:"active"`
 	Path   string `json:"path"`
 	Volume int    `json:"volume"`
+	X      *int   `json:"x"`
+	Y      *int   `json:"y"`
+	Width  *int   `json:"width"`
+	Height *int   `json:"height"`
 }
 
 type statusResponse struct {
@@ -118,6 +129,7 @@ type statusResponse struct {
 		Active bool `json:"active"`
 	} `json:"chromium"`
 	OverlayServerActive bool          `json:"overlay_server_active"`
+	MediaFolderPath     string        `json:"media_folder_path"`
 	Resolution          string        `json:"resolution"`
 	Framerate           int           `json:"framerate"`
 	Layers              []layerStatus `json:"layers"`
@@ -142,6 +154,21 @@ func layerState(c models.ChromiumSource, i int) (active bool, path string, volum
 	return active, path, volume
 }
 
+func layerGeometry(c models.ChromiumSource, i int) (x, y, width, height *int) {
+	v := reflect.ValueOf(c)
+	readIntPtr := func(field string) *int {
+		if f := v.FieldByName(field); f.IsValid() && !f.IsNil() {
+			val := int(f.Elem().Int())
+			return &val
+		}
+		return nil
+	}
+	return readIntPtr(fmt.Sprintf("Z%dX", i)),
+		readIntPtr(fmt.Sprintf("Z%dY", i)),
+		readIntPtr(fmt.Sprintf("Z%dWidth", i)),
+		readIntPtr(fmt.Sprintf("Z%dHeight", i))
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := s.pm.ConfigSnapshot()
 
@@ -151,13 +178,27 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp.Output.FPS = cfg.Output.FPS
 	resp.Chromium.Active = cfg.Input.ChromiumSource.Active
 	resp.OverlayServerActive = cfg.Input.OverlayServerActive
+	resp.MediaFolderPath = cfg.Input.MediaFolderPath
+	if resp.MediaFolderPath == "" {
+		resp.MediaFolderPath = "/opt/VLX_VisionBridge/media"
+	}
 	resp.Resolution = cfg.Input.Resolution
 	resp.Framerate = cfg.Input.Framerate
 	resp.SystemUsage = GetSystemUsage()
 
 	for i := 0; i < layerCount; i++ {
 		active, path, volume := layerState(cfg.Input.ChromiumSource, i)
-		resp.Layers = append(resp.Layers, layerStatus{Index: i, Active: active, Path: path, Volume: volume})
+		lx, ly, lw, lh := layerGeometry(cfg.Input.ChromiumSource, i)
+		resp.Layers = append(resp.Layers, layerStatus{
+			Index:  i,
+			Active: active,
+			Path:   path,
+			Volume: volume,
+			X:      lx,
+			Y:      ly,
+			Width:  lw,
+			Height: lh,
+		})
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -253,6 +294,78 @@ func (s *Server) handleVolume(w http.ResponseWriter, r *http.Request) {
 		Payload: engine.ControlPayload{Text: strconv.Itoa(req.Volume)},
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleChromiumReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	s.pm.Dispatch(engine.ControlCommand{
+		Action: "reload",
+		Target: "chromium",
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type geometryReq struct {
+	Index  int  `json:"index"`
+	X      *int `json:"x"`
+	Y      *int `json:"y"`
+	Width  *int `json:"width"`
+	Height *int `json:"height"`
+}
+
+func (s *Server) handleLayerGeometry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req geometryReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if req.Index < 0 || req.Index >= layerCount {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "layer index out of range (0-12)"})
+		return
+	}
+	if err := s.pm.SetLayerGeometry(req.Index, req.X, req.Y, req.Width, req.Height); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleMediaList(w http.ResponseWriter, r *http.Request) {
+	cfg := s.pm.ConfigSnapshot()
+	mediaDir := cfg.Input.MediaFolderPath
+	if mediaDir == "" {
+		mediaDir = "/opt/VLX_VisionBridge/media"
+	}
+	items := make([]string, 0)
+	if entries, err := os.ReadDir(mediaDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if e.IsDir() {
+				items = append(items, filepath.Join(mediaDir, name))
+			} else {
+				lower := strings.ToLower(name)
+				if strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".webm") ||
+					strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".jpg") ||
+					strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".html") {
+					items = append(items, filepath.Join(mediaDir, name))
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"media_folder_path": mediaDir,
+		"items":             items,
+	})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {

@@ -896,11 +896,15 @@ func (pm *ProcessManager) buildSyncMessage(cfg *models.Config) map[string]interf
 }
 
 // UpdateConfig evaluates runtime modifications and propagates them correctly.
+// When structural GStreamer pipeline settings change (Output.*, Input.Resolution,
+// Input.Framerate, Input.ChromiumSource.Active), any active gst-launch-1.0
+// process is signaled to terminate so monitor() immediately relaunches it with
+// the new arguments.
 func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 	pm.mu.Lock()
-	
-	// Detect if core overlay server settings have been modified
+
 	restartServer := false
+	restartPipeline := false
 	if pm.config == nil ||
 		pm.config.Input.OverlayServerActive != config.Input.OverlayServerActive ||
 		pm.config.Input.OverlayServerPort != config.Input.OverlayServerPort ||
@@ -908,7 +912,28 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 		restartServer = true
 	}
 
+	if pm.config != nil && config != nil {
+		if pm.config.Input.Resolution != config.Input.Resolution ||
+			pm.config.Input.Framerate != config.Input.Framerate ||
+			pm.config.Input.ChromiumSource.Active != config.Input.ChromiumSource.Active ||
+			pm.config.Output.Active != config.Output.Active ||
+			pm.config.Output.Resolution != config.Output.Resolution ||
+			pm.config.Output.FPS != config.Output.FPS ||
+			pm.config.Output.VideoBitrate != config.Output.VideoBitrate ||
+			pm.config.Output.VideoPreset != config.Output.VideoPreset ||
+			pm.config.Output.AudioBitrate != config.Output.AudioBitrate ||
+			pm.config.Output.AudioSampleRate != config.Output.AudioSampleRate ||
+			strings.Join(pm.config.Output.Destinations, "|") != strings.Join(config.Output.Destinations, "|") {
+			restartPipeline = true
+		}
+	}
+
 	pm.config = config
+
+	if restartPipeline && pm.cmd != nil && pm.cmd.Process != nil {
+		log.Println("Structural GStreamer parameters changed. Restarting active GStreamer process...")
+		_ = pm.cmd.Process.Signal(syscall.SIGTERM)
+	}
 
 	if pm.cond != nil {
 		pm.cond.Broadcast()
@@ -1084,8 +1109,10 @@ func (pm *ProcessManager) executeSingleRun(lastBuildErr *string) (monitorAction,
 
 	if runErr != nil {
 		if stderrStr != "" {
-			lines := strings.Split(strings.TrimSpace(stderrStr), "\n")
-			if len(lines) > 0 {
+			lowerErr := strings.ToLower(stderrStr)
+			if strings.Contains(lowerErr, "no element") ||
+				strings.Contains(lowerErr, "syntax error") ||
+				strings.Contains(lowerErr, "erroneous pipeline") {
 				isMisconfig = true
 			}
 			finalModule = identifyErrorModule(stderrStr, cfg)

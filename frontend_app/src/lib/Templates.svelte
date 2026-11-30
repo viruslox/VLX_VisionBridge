@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { listTemplates, saveTemplate, saveTemplateToFile, applyTemplate, deleteTemplate } from "./api.js";
+  import { listTemplates, saveTemplate, saveTemplateToFile, importTemplateFromFile, applyTemplate, deleteTemplate } from "./api.js";
 
   let templates = $state([]);
   let newName = $state("");
@@ -43,6 +43,17 @@
     busy = false;
   }
 
+  async function onImportFromFile(name) {
+    busy = true;
+    try {
+      await importTemplateFromFile(name);
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
   async function onApply(name) {
     busy = true;
     try {
@@ -55,7 +66,7 @@
   }
 
   async function onDelete(name) {
-    if (!confirm(`Delete template "${name}"?`)) return;
+    if (!confirm(`Delete template "${name}" from database?`)) return;
     busy = true;
     try {
       await deleteTemplate(name);
@@ -90,10 +101,22 @@
         <li class="item">
           <span class="tname">{t.name}</span>
           <span class="tmeta">{t.updated_at}</span>
-          {#if t.has_file}
-            <span class="tfile" title="Template is also saved as a .yaml file in the VisionBridge config directory">
-              file: {t.file_name || `${t.name}.yaml`}
+          {#if t.has_file && t.in_db !== false}
+            <span class="tfile" title="Template is saved both in the database and as a .yaml file">
+              DB + file: {t.file_name || `${t.name}.yaml`}
             </span>
+          {:else if t.in_db === false}
+            <span class="tfile file-only" title="Template exists as a .yaml file on disk only">
+              file only: {t.file_name || `${t.name}.yaml`}
+            </span>
+            <button
+              class="file-btn"
+              onclick={() => onImportFromFile(t.file_name || t.name)}
+              disabled={busy}
+              title="Import this file template into the SQLite database"
+            >
+              Import to DB
+            </button>
           {:else}
             <button
               class="file-btn"
@@ -105,7 +128,9 @@
             </button>
           {/if}
           <button onclick={() => onApply(t.name)} disabled={busy}>Apply</button>
-          <button class="del" onclick={() => onDelete(t.name)} disabled={busy}>Delete</button>
+          {#if t.in_db !== false}
+            <button class="del" onclick={() => onDelete(t.name)} disabled={busy}>Delete</button>
+          {/if}
         </li>
       {/each}
     </ul>

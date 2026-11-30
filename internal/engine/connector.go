@@ -160,72 +160,31 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 			idStr := strings.TrimPrefix(cmd.Target, "overlay@layer")
 			zLayer := "z" + idStr
 
-			configMutex.Lock()
-
-			configPath := resolveConfigPath()
-			data, err := os.ReadFile(configPath)
-			if err != nil {
-				log.Printf("Failed to read configuration file: %v", err)
-				configMutex.Unlock()
-				return
-			}
-
-			var node yaml.Node
-			if err := yaml.Unmarshal(data, &node); err != nil {
-				log.Printf("Failed to parse configuration file: %v", err)
-				configMutex.Unlock()
-				return
-			}
-
-			if len(node.Content) > 0 {
-				doc := node.Content[0]
-				for i := 0; i < len(doc.Content); i += 2 {
-					if doc.Content[i].Value == "input" {
-						inputMap := doc.Content[i+1]
-						for j := 0; j < len(inputMap.Content); j += 2 {
-							if inputMap.Content[j].Value == "chromium_source" {
-								chromMap := inputMap.Content[j+1]
-								activeKey := fmt.Sprintf("%s_active", zLayer)
-								pathKey := fmt.Sprintf("%s_path", zLayer)
-								for k := 0; k < len(chromMap.Content); k += 2 {
-									if chromMap.Content[k].Value == activeKey {
-										if cmd.Payload.Enabled {
-											chromMap.Content[k+1].Value = "true"
-										} else {
-											chromMap.Content[k+1].Value = "false"
-										}
-									}
-									if cmd.Payload.Enabled && cmd.Payload.Text != "" && chromMap.Content[k].Value == pathKey {
-										chromMap.Content[k+1].Value = cmd.Payload.Text
-									}
-								}
-							}
+			err := pm.mutateConfigYAML(func(node *yaml.Node) error {
+				chromMap := findChromiumSourceNode(node)
+				if chromMap == nil {
+					return fmt.Errorf("live config has no input.chromium_source block")
+				}
+				activeKey := fmt.Sprintf("%s_active", zLayer)
+				pathKey := fmt.Sprintf("%s_path", zLayer)
+				for k := 0; k+1 < len(chromMap.Content); k += 2 {
+					if chromMap.Content[k].Value == activeKey {
+						if cmd.Payload.Enabled {
+							chromMap.Content[k+1].Value = "true"
+						} else {
+							chromMap.Content[k+1].Value = "false"
 						}
 					}
+					if cmd.Payload.Enabled && cmd.Payload.Text != "" && chromMap.Content[k].Value == pathKey {
+						chromMap.Content[k+1].Value = cmd.Payload.Text
+					}
 				}
-			}
-
-			out, err := yaml.Marshal(&node)
+				return nil
+			})
 			if err != nil {
-				log.Printf("Failed to marshal updated configuration: %v", err)
-				configMutex.Unlock()
+				log.Printf("Failed to update configuration for %s: %v", zLayer, err)
 				return
 			}
-
-			tmpFile := configPath + ".tmp"
-			if err := os.WriteFile(tmpFile, out, 0644); err != nil {
-				log.Printf("Failed to write temporary configuration file: %v", err)
-				configMutex.Unlock()
-				return
-			}
-			if err := os.Rename(tmpFile, configPath); err != nil {
-				os.Remove(tmpFile)
-				log.Printf("Failed to rename temporary configuration file: %v", err)
-				configMutex.Unlock()
-				return
-			}
-
-			configMutex.Unlock()
 			log.Printf("Updated configuration for %s (Enabled: %v)", zLayer, cmd.Payload.Enabled)
 
 		} else if strings.HasPrefix(cmd.Target, "volume@layer") {
@@ -332,18 +291,16 @@ func (pm *ProcessManager) applyLayoutTemplate(templateName string) error {
 		}
 	}
 
-	var templateNode yaml.Node
-	if err := yaml.Unmarshal(templateData, &templateNode); err != nil {
-		return fmt.Errorf("parse template %q: %w", name, err)
-	}
-	templateChrom := findChromiumSourceNode(&templateNode)
-	if templateChrom == nil {
-		return fmt.Errorf("template %q has no chromium_source block", name)
-	}
+	return pm.ApplyChromiumTemplateYAML(templateData)
+}
 
+// mutateConfigYAML performs a thread-safe, atomic read-modify-write of the live
+// YAML settings file using a temporary file and rename.
+func (pm *ProcessManager) mutateConfigYAML(mutator func(root *yaml.Node) error) error {
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
+	configPath := resolveConfigPath()
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("read config: %w", err)
@@ -354,12 +311,9 @@ func (pm *ProcessManager) applyLayoutTemplate(templateName string) error {
 		return fmt.Errorf("parse config: %w", err)
 	}
 
-	liveChrom := findChromiumSourceNode(&node)
-	if liveChrom == nil {
-		return fmt.Errorf("live config has no input.chromium_source block")
+	if err := mutator(&node); err != nil {
+		return err
 	}
-
-	liveChrom.Content = templateChrom.Content
 
 	out, err := yaml.Marshal(&node)
 	if err != nil {
@@ -380,66 +334,87 @@ func (pm *ProcessManager) applyLayoutTemplate(templateName string) error {
 
 // writeSettingsScalar performs an atomic YAML node mutation for a given nested key path.
 func (pm *ProcessManager) writeSettingsScalar(keys []string, value string) error {
-	configMutex.Lock()
-	defer configMutex.Unlock()
-
-	configPath := resolveConfigPath()
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return fmt.Errorf("failed to read config for scalar write: %w", err)
-	}
-
-	var node yaml.Node
-	if err := yaml.Unmarshal(data, &node); err != nil {
-		return fmt.Errorf("failed to parse config for scalar write: %w", err)
-	}
-
 	if len(keys) == 0 {
 		return nil
 	}
+	return pm.mutateConfigYAML(func(node *yaml.Node) error {
+		current := node
+		if current.Kind == yaml.DocumentNode && len(current.Content) > 0 {
+			current = current.Content[0]
+		}
 
-	current := &node
-	if current.Kind == yaml.DocumentNode && len(current.Content) > 0 {
-		current = current.Content[0]
+		for i, key := range keys {
+			if i == len(keys)-1 {
+				found := false
+				for j := 0; j+1 < len(current.Content); j += 2 {
+					if current.Content[j].Value == key {
+						current.Content[j+1].Value = value
+						if value == "null" {
+							current.Content[j+1].Tag = "!!null"
+						} else {
+							current.Content[j+1].Tag = ""
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("key %q not found in config mapping", key)
+				}
+			} else {
+				next := mappingValue(current, key)
+				if next == nil {
+					return fmt.Errorf("key path %v failed at %q", keys, key)
+				}
+				current = next
+			}
+		}
+		return nil
+	})
+}
+
+// SetLayerGeometry atomically updates zN_x, zN_y, zN_width, and zN_height in
+// visionbridge.settings. A nil pointer writes YAML null (Fullscreen / 0 default).
+func (pm *ProcessManager) SetLayerGeometry(index int, x, y, width, height *int) error {
+	if index < 0 || index > 12 {
+		return fmt.Errorf("layer index %d out of range (0-12)", index)
+	}
+	zLayer := fmt.Sprintf("z%d", index)
+	fields := map[string]*int{
+		zLayer + "_x":      x,
+		zLayer + "_y":      y,
+		zLayer + "_width":  width,
+		zLayer + "_height": height,
 	}
 
-	for i, key := range keys {
-		if i == len(keys)-1 {
-			// Set the value
+	return pm.mutateConfigYAML(func(node *yaml.Node) error {
+		chromMap := findChromiumSourceNode(node)
+		if chromMap == nil {
+			return fmt.Errorf("live config has no input.chromium_source block")
+		}
+		for key, ptr := range fields {
+			valStr := "null"
+			tagStr := "!!null"
+			if ptr != nil {
+				valStr = strconv.Itoa(*ptr)
+				tagStr = "!!int"
+			}
 			found := false
-			for j := 0; j+1 < len(current.Content); j += 2 {
-				if current.Content[j].Value == key {
-					current.Content[j+1].Value = value
+			for k := 0; k+1 < len(chromMap.Content); k += 2 {
+				if chromMap.Content[k].Value == key {
+					chromMap.Content[k+1].Value = valStr
+					chromMap.Content[k+1].Tag = tagStr
 					found = true
 					break
 				}
 			}
 			if !found {
-				return fmt.Errorf("key %q not found in config mapping", key)
+				chromMap.Content = append(chromMap.Content,
+					&yaml.Node{Kind: yaml.ScalarNode, Value: key},
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: tagStr, Value: valStr},
+				)
 			}
-		} else {
-			// Traverse down
-			next := mappingValue(current, key)
-			if next == nil {
-				return fmt.Errorf("key path %v failed at %q", keys, key)
-			}
-			current = next
 		}
-	}
-
-	out, err := yaml.Marshal(&node)
-	if err != nil {
-		return fmt.Errorf("failed to marshal updated config: %w", err)
-	}
-
-	tmpFile := configPath + ".tmp"
-	if err := os.WriteFile(tmpFile, out, 0644); err != nil {
-		return fmt.Errorf("failed to write temporary config: %w", err)
-	}
-	if err := os.Rename(tmpFile, configPath); err != nil {
-		os.Remove(tmpFile)
-		return fmt.Errorf("failed to rename temporary config: %w", err)
-	}
-
-	return nil
+		return nil
+	})
 }

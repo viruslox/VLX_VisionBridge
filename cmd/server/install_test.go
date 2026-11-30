@@ -214,6 +214,12 @@ func TestAddMissingKeys(t *testing.T) {
 			tmpl:     "{}\n",
 			expected: "a: 1\n",
 		},
+		{
+			name:     "Insert missing key in template order and prune obsolete key",
+			dest:     "a: 10\nobsolete_webrtc_port: 50000\nc: 30\n",
+			tmpl:     "a: 1\nb: 2\nc: 3\n",
+			expected: "a: 10\nb: 2\nc: 30\n",
+		},
 	}
 
 	for _, tt := range tests {

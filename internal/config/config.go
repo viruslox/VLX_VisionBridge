@@ -34,13 +34,19 @@ type DiffResult struct {
 	RequiresFilterUpdate bool
 }
 
-// DiffConfigs determines if a change requires a full FFmpeg restart or just a filter update.
+// DiffConfigs determines if a change requires a full GStreamer pipeline restart
+// or a live DOM overlay/filter synchronization over WebSocket.
 func DiffConfigs(oldConfig, newConfig *models.Config) DiffResult {
 	if oldConfig == nil || newConfig == nil {
 		return DiffResult{RequiresRestart: true}
 	}
 
-	if oldConfig.Input.Resolution != newConfig.Input.Resolution {
+	if oldConfig.Input.Resolution != newConfig.Input.Resolution ||
+		oldConfig.Input.Framerate != newConfig.Input.Framerate ||
+		oldConfig.Input.ChromiumSource.Active != newConfig.Input.ChromiumSource.Active ||
+		oldConfig.Input.OverlayServerActive != newConfig.Input.OverlayServerActive ||
+		oldConfig.Input.OverlayServerPort != newConfig.Input.OverlayServerPort ||
+		oldConfig.Input.MediaFolderPath != newConfig.Input.MediaFolderPath {
 		return DiffResult{RequiresRestart: true}
 	}
 
@@ -48,21 +54,16 @@ func DiffConfigs(oldConfig, newConfig *models.Config) DiffResult {
 		return DiffResult{RequiresRestart: true}
 	}
 
-	if chromiumStructuralDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) {
-		return DiffResult{RequiresRestart: true}
-	}
-
-	if chromiumVolumeDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) {
+	if oldConfig.Input.BgColor != newConfig.Input.BgColor ||
+		chromiumLayerDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) ||
+		chromiumVolumeDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) {
 		return DiffResult{RequiresFilterUpdate: true}
 	}
 
 	return DiffResult{}
 }
 
-func chromiumStructuralDiff(old, new models.ChromiumSource) bool {
-	if old.Active != new.Active {
-		return true
-	}
+func chromiumLayerDiff(old, new models.ChromiumSource) bool {
 	if old.Z0Active != new.Z0Active || old.Z0Path != new.Z0Path ||
 		!ptrIntEqual(old.Z0Width, new.Z0Width) || !ptrIntEqual(old.Z0Height, new.Z0Height) ||
 		!ptrIntEqual(old.Z0X, new.Z0X) || !ptrIntEqual(old.Z0Y, new.Z0Y) {
@@ -185,10 +186,13 @@ func ptrIntEqual(a, b *int) bool {
 }
 
 func outputsRequireRestart(old, new models.OutputSettings) bool {
-	if old.Resolution != new.Resolution ||
+	if old.Active != new.Active ||
+		old.Resolution != new.Resolution ||
 		old.FPS != new.FPS ||
 		old.VideoBitrate != new.VideoBitrate ||
-		old.AudioBitrate != new.AudioBitrate {
+		old.VideoPreset != new.VideoPreset ||
+		old.AudioBitrate != new.AudioBitrate ||
+		old.AudioSampleRate != new.AudioSampleRate {
 		return true
 	}
 

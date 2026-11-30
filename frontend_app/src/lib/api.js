@@ -11,21 +11,33 @@ export function toggleOutput(enabled) {
   return post("api/output", { enabled });
 }
 
+export function reloadChromium() {
+  return post("api/chromium/reload", {});
+}
+
 export function toggleLayer(index, enabled, path) {
   const body = { index, enabled };
   if (path !== undefined && path !== null) body.path = path;
   return post("api/layer", body);
 }
 
+export function setLayerGeometry(index, x, y, width, height) {
+  return post("api/layer/geometry", { index, x, y, width, height });
+}
+
 export function setVolume(index, volume) {
   return post("api/volume", { index, volume });
+}
+
+export async function listMedia() {
+  const r = await fetch("api/media");
+  if (!r.ok) return { media_folder_path: "/opt/VLX_VisionBridge/media", items: [] };
+  return r.json();
 }
 
 export function shutdown() {
   return post("api/shutdown", {});
 }
-
-
 
 export async function listTemplates() {
   const r = await fetch("api/templates");
@@ -38,6 +50,9 @@ export function saveTemplate(name) {
 }
 export function saveTemplateToFile(name) {
   return post("api/templates/save-file", { name });
+}
+export function importTemplateFromFile(name) {
+  return post("api/templates/import-file", { name });
 }
 export function applyTemplate(name) {
   return post("api/templates/apply", { name });

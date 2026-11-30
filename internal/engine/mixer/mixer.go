@@ -23,11 +23,21 @@ func BuildFilterComplex(cfg *models.Config) ([]string, string, string, string) {
 	}
 
 	// Parse Video Framerate
-	framerate := "30/1"
+	fpsInt := 30
 	if cfg.Output.FPS > 0 {
-		framerate = fmt.Sprintf("%d/1", cfg.Output.FPS)
+		fpsInt = cfg.Output.FPS
 	} else if cfg.Input.Framerate > 0 {
-		framerate = fmt.Sprintf("%d/1", cfg.Input.Framerate)
+		fpsInt = cfg.Input.Framerate
+	}
+	framerate := fmt.Sprintf("%d/1", fpsInt)
+	keyIntMax := fpsInt * 2 // Strict 2-second keyframe interval
+
+	// Normalize x264enc speed-preset (default to "veryfast" for broadcast quality)
+	videoPreset := strings.ToLower(strings.TrimSpace(cfg.Output.VideoPreset))
+	switch videoPreset {
+	case "ultrafast", "superfast", "veryfast", "faster", "fast", "medium":
+	default:
+		videoPreset = "veryfast"
 	}
 
 	// Parse Audio Sample Rate (Default to 44100 to fix RTMP conflicts)
@@ -57,7 +67,7 @@ func BuildFilterComplex(cfg *models.Config) ([]string, string, string, string) {
 	    fmt.Sprintf("video/x-raw,width=%s,height=%s,framerate=%s", resWidth, resHeight, framerate), "!",
 	    "videoconvert", "!",
 	    "video/x-raw,format=I420,colorimetry=bt709", "!", // <--- BT.709 - LIMITED RANGE
-	    "x264enc", "tune=zerolatency", "speed-preset=ultrafast", fmt.Sprintf("bitrate=%s", vBitrate), "key-int-max=60", "!", // <--- 2secs KEYFRAME
+	    "x264enc", "tune=zerolatency", fmt.Sprintf("speed-preset=%s", videoPreset), fmt.Sprintf("bitrate=%s", vBitrate), fmt.Sprintf("key-int-max=%d", keyIntMax), "!", // <--- 2secs KEYFRAME
 	    "h264parse", "!", "tee", "name=vtee",
 	)
 
