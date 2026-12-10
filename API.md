@@ -43,7 +43,7 @@ Enables or disables the final output (restream) from VisionBridge. Disabling it 
 
 ### 3. Z-Layer Overlays (`set_input_state` → `overlay@layerN`)
 
-Toggles the visibility of a specific Chromium Z-layer (where `layer1` maps to `z1` in VisionBridge config). Optionally, you can pass a `text` payload to update the URL/path of the layer when enabling it.
+Toggles the visibility of a specific Chromium Z-layer (where `layer1` maps to `z1` in VisionBridge config). Optionally, you can pass a `text` payload to update the URL/path of the layer when enabling it — for example, a **VLX PathFlow** Telemetry HUD (`/overlay/hud`) or Live Map (`/overlay/map?device=…|team=…|scope=all`) overlay on port `8010`:
 
 **ChatBridge Action Structure:**
 ```json
@@ -53,7 +53,7 @@ Toggles the visibility of a specific Chromium Z-layer (where `layer1` maps to `z
   "target": "overlay@layer2",
   "payload": {
     "enabled": true,
-    "text": "http://127.0.0.1:8000/gps_overlay.html"
+    "text": "http://127.0.0.1:8010/<path_prefix>/overlay/hud?device=backpack-01&speed=1&alt=1&pos=1"
   }
 }
 ```
@@ -110,3 +110,7 @@ The always-on Control API (used by `VLX_VisionBridge_frontend`) exposes the foll
 | `POST /api/templates/import-file` | Import a disk-only `.yaml` template into the SQLite database. |
 | `POST /api/templates/delete` | Delete a template from SQLite and disk. |
 | `POST /api/shutdown` | Trigger graceful service shutdown (relaunched by systemd). |
+
+---
+
+<sub>VLX VisionBridge is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [PathFlow](https://github.com/viruslox/VLX_PathFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>

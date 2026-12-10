@@ -39,6 +39,7 @@ input:
   #   - Local image/video dir: "/opt/VLX_VisionBridge/media/slides" (carousel mode)
   #   - WebRTC WHEP stream:    "webrtc.html?stream=cameraman_01" (consumes MediaMTX WHEP on :8889)
   #   - External/Local URL:    "http://127.0.0.1:8000/static/alerts_overlay.html"
+  #   - PathFlow HUD / Map:    "http://127.0.0.1:8010/<path_prefix>/overlay/hud?device=backpack-01&speed=1&alt=1&pos=1"
   chromium_source:
     active: true                        # Master switch for the headless Chromium compositor engine.
 
