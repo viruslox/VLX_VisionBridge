@@ -5,6 +5,12 @@ configs/*.conf
 !configs/*.template
 !configs/*.example
 
+# Runtime data
+var/
+*.db
+*.db-shm
+*.db-wal
+
 # Node / Frontend
 node_modules/
 frontend_app/node_modules/
@@ -13,6 +19,8 @@ frontend_app/.svelte-kit/
 npm-debug.log*
 
 # Go / Build artifacts
+build/
+bin/
 VLX_VisionBridge
 VLX_VisionBridge_frontend
 server

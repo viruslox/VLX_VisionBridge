@@ -39,6 +39,44 @@ func getEligibleUsers() []string {
 	return parseEligibleUsers(data)
 }
 
+// writeFileAtomic writes data to path via a sibling temp file + atomic rename,
+// preserving existing file permissions when the destination already exists.
+func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
+	perm := defaultPerm
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func addMissingKeys(dest, tmpl *yaml.Node) {
 	if tmpl.Kind == yaml.MappingNode && dest.Kind == yaml.MappingNode {
 		if len(tmpl.Content) == 0 {
@@ -58,19 +96,19 @@ func addMissingKeys(dest, tmpl *yaml.Node) {
 				dstKey := dest.Content[j]
 				dstVal := dest.Content[j+1]
 
-				if tmplKey.HeadComment != "" {
+				if dstKey.HeadComment == "" && tmplKey.HeadComment != "" {
 					dstKey.HeadComment = tmplKey.HeadComment
 				}
-				if tmplKey.LineComment != "" {
+				if dstKey.LineComment == "" && tmplKey.LineComment != "" {
 					dstKey.LineComment = tmplKey.LineComment
 				}
-				if tmplKey.FootComment != "" {
+				if dstKey.FootComment == "" && tmplKey.FootComment != "" {
 					dstKey.FootComment = tmplKey.FootComment
 				}
 
 				if tmplVal.Kind == yaml.MappingNode && dstVal.Kind == yaml.MappingNode {
 					addMissingKeys(dstVal, tmplVal)
-				} else if tmplVal.LineComment != "" && dstVal.LineComment == "" {
+				} else if dstVal.LineComment == "" && tmplVal.LineComment != "" {
 					dstVal.LineComment = tmplVal.LineComment
 				}
 				newContent = append(newContent, dstKey, dstVal)
@@ -132,19 +170,19 @@ func mergeKeyValueContent(templateStr, targetStr string) string {
 
 func copyKeyValueTemplate(templateContent []byte, destPath string) error {
 	if _, err := os.Stat(destPath); os.IsNotExist(err) {
-		return os.WriteFile(destPath, templateContent, 0600)
+		return writeFileAtomic(destPath, templateContent, 0600)
 	}
 	existingContent, err := os.ReadFile(destPath)
 	if err != nil {
 		return err
 	}
 	merged := mergeKeyValueContent(string(templateContent), string(existingContent))
-	return os.WriteFile(destPath, []byte(merged), 0600)
+	return writeFileAtomic(destPath, []byte(merged), 0600)
 }
 
 func copyTemplate(templateContent []byte, destPath string) error {
 	if _, err := os.Stat(destPath); os.IsNotExist(err) {
-		return os.WriteFile(destPath, templateContent, 0600)
+		return writeFileAtomic(destPath, templateContent, 0600)
 	}
 
 	existingContent, err := os.ReadFile(destPath)
@@ -162,6 +200,12 @@ func copyTemplate(templateContent []byte, destPath string) error {
 	}
 
 	if len(tmplNode.Content) > 0 && len(destNode.Content) > 0 {
+		if destNode.HeadComment == "" {
+			destNode.HeadComment = tmplNode.HeadComment
+		}
+		if destNode.Content[0].HeadComment == "" {
+			destNode.Content[0].HeadComment = tmplNode.Content[0].HeadComment
+		}
 		addMissingKeys(destNode.Content[0], tmplNode.Content[0])
 	}
 
@@ -170,7 +214,7 @@ func copyTemplate(templateContent []byte, destPath string) error {
 		return err
 	}
 
-	return os.WriteFile(destPath, out, 0600)
+	return writeFileAtomic(destPath, out, 0600)
 }
 
 func setupDirectories(binDir, etcDir, varDir string) {
@@ -393,7 +437,7 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 		log.Fatalf("Failed to marshal visionbridge.settings: %v", err)
 	}
 
-	if err := os.WriteFile(settingsPath, out, 0600); err != nil {
+	if err := writeFileAtomic(settingsPath, out, 0600); err != nil {
 		log.Fatalf("Failed to write visionbridge.settings: %v", err)
 	}
 	fmt.Println("Updated visionbridge.settings")
