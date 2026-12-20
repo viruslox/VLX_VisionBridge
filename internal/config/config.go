@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -223,6 +224,12 @@ func (w *Watcher) Start(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	absPath, err := filepath.Abs(w.path)
+	if err != nil {
+		absPath = w.path
+	}
+	w.path = absPath
+
 	cfg, err := LoadConfig(w.path)
 	if err == nil {
 		w.current = cfg
@@ -233,8 +240,9 @@ func (w *Watcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	err = watcher.Add(w.path)
-	if err != nil {
+	// Watch the parent directory instead of the file inode so atomic rename saves
+	// (tmp + os.Rename) never drop the inotify watch or race against re-adding it.
+	if err := watcher.Add(filepath.Dir(w.path)); err != nil {
 		watcher.Close()
 		return err
 	}
@@ -243,17 +251,32 @@ func (w *Watcher) Start(ctx context.Context) error {
 	w.cancel = cancel
 	w.wg.Add(1)
 
-	go w.watchEvents(watchCtx, watcher)
+	go w.watchEvents(watchCtx, watcher, filepath.Base(w.path))
 
 	return nil
 }
 
-func (w *Watcher) watchEvents(ctx context.Context, watcher *fsnotify.Watcher) {
+func (w *Watcher) watchEvents(ctx context.Context, watcher *fsnotify.Watcher, targetBase string) {
 	defer w.wg.Done()
 	defer watcher.Close()
 
 	var timer *time.Timer
 	var timerC <-chan time.Time
+
+	resetTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(100 * time.Millisecond)
+			return
+		}
+		timer = time.NewTimer(100 * time.Millisecond)
+		timerC = timer.C
+	}
 
 	for {
 		select {
@@ -269,26 +292,11 @@ func (w *Watcher) watchEvents(ctx context.Context, watcher *fsnotify.Watcher) {
 				}
 				return
 			}
-			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) {
-				// Add a small delay to ensure file is completely written, debounced
-				if timer != nil {
-					timer.Stop()
-				}
-				timer = time.NewTimer(100 * time.Millisecond)
-				timerC = timer.C
-			} else if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
-				// File was replaced via atomic rename or removed, re-add the watch
-				// Adding a short delay in a goroutine before re-adding to ensure the new file is in place
-				go func(path string) {
-					time.Sleep(50 * time.Millisecond)
-					watcher.Add(path)
-				}(w.path)
-
-				if timer != nil {
-					timer.Stop()
-				}
-				timer = time.NewTimer(100 * time.Millisecond)
-				timerC = timer.C
+			if filepath.Base(event.Name) != targetBase {
+				continue
+			}
+			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Rename) {
+				resetTimer()
 			}
 		case <-timerC:
 			timer = nil
