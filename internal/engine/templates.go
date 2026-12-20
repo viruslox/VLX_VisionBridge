@@ -77,14 +77,32 @@ func (pm *ProcessManager) SaveTemplateToFile(name string, templateData []byte) (
 
 	configDir := filepath.Dir(resolveConfigPath())
 	targetPath := filepath.Join(configDir, fileName)
-	tmpFile := targetPath + ".tmp"
-	if err := os.WriteFile(tmpFile, templateData, 0644); err != nil {
+	tmp, err := os.CreateTemp(configDir, ".vlx-tpl-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp template file: %w", err)
+	}
+	tmpFile := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpFile)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("chmod temp template file: %w", err)
+	}
+	if _, err := tmp.Write(templateData); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("write temp template file: %w", err)
 	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close temp template file: %w", err)
+	}
 	if err := os.Rename(tmpFile, targetPath); err != nil {
-		os.Remove(tmpFile)
 		return "", fmt.Errorf("rename temp template file: %w", err)
 	}
+	cleanup = false
 	return fileName, nil
 }
 

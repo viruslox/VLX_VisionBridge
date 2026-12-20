@@ -69,8 +69,19 @@ func New(pm *engine.ProcessManager, dbConn *sql.DB, bindAddr, port, user, pass s
 	mux.HandleFunc("/api/templates/apply", s.auth(s.handleTemplateApply))
 	mux.HandleFunc("/api/templates/delete", s.auth(s.handleTemplateDelete))
 
-	s.httpSrv = &http.Server{Addr: bindAddr + ":" + port, Handler: mux}
+	s.httpSrv = &http.Server{
+		Addr:              bindAddr + ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	return s
+}
+
+const maxControlBodyBytes = 256 << 10
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
 }
 
 // Start runs the HTTP server in the background.
@@ -218,7 +229,7 @@ func (s *Server) handleOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req outputReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -249,7 +260,7 @@ func (s *Server) handleEgress(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req egressReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			return
 		}
@@ -287,7 +298,7 @@ func (s *Server) handleLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req layerReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -329,7 +340,7 @@ func (s *Server) handleVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req volumeReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -371,7 +382,7 @@ func (s *Server) handleLayerGeometry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req geometryReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
