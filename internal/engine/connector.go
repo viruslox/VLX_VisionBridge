@@ -169,7 +169,7 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 							chromMap.Content[k+1].Value = "false"
 						}
 					}
-					if cmd.Payload.Enabled && cmd.Payload.Text != "" && chromMap.Content[k].Value == pathKey {
+					if cmd.Payload.Text != "" && chromMap.Content[k].Value == pathKey {
 						chromMap.Content[k+1].Value = cmd.Payload.Text
 					}
 				}

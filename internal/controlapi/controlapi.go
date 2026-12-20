@@ -307,18 +307,15 @@ func (s *Server) handleLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The engine writes zN_path whenever a layer is enabled. To avoid blanking an
-	// existing path on a pure active-toggle, default the text to the current path
-	// unless the caller explicitly supplies one.
+	// Preserve the existing path on pure active toggles (when Path is nil),
+	// while still honoring an explicit Path update even when the layer is currently OFF.
 	text := ""
-	if req.Enabled {
-		if req.Path != nil {
-			text = *req.Path
-		} else {
-			cfg := s.pm.ConfigSnapshot()
-			_, cur, _ := layerState(cfg.Input.ChromiumSource, req.Index)
-			text = cur
-		}
+	if req.Path != nil {
+		text = *req.Path
+	} else if req.Enabled {
+		cfg := s.pm.ConfigSnapshot()
+		_, cur, _ := layerState(cfg.Input.ChromiumSource, req.Index)
+		text = cur
 	}
 
 	s.pm.Dispatch(engine.ControlCommand{

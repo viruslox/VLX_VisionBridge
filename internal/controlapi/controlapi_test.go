@@ -179,3 +179,35 @@ func TestControlAPIEgressLiveOffline(t *testing.T) {
 	srv.httpSrv.Handler.ServeHTTP(w404, req404)
 	require.Equal(t, http.StatusNotFound, w404.Code)
 }
+
+func TestLayerPathUpdateWhileInactive(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "visionbridge.settings")
+	raw := "input:\n  chromium_source:\n    active: true\n    z3_active: false\n    z3_path: \"\"\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(raw), 0600))
+	t.Setenv("CONFIG_PATH", cfgPath)
+
+	pm := engine.NewProcessManager(nil)
+	pm.UpdateConfig(&models.Config{
+		Input: models.InputSettings{
+			ChromiumSource: models.ChromiumSource{Active: true, Z3Active: false, Z3Path: ""},
+		},
+	})
+	srv := New(pm, nil, "127.0.0.1", "0", "admin", "secret", nil)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"index":   3,
+		"enabled": false,
+		"path":    "/opt/VLX_VisionBridge/media/webrtc.html?stream=cameraman_01",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/layer", bytes.NewReader(body))
+	req.SetBasicAuth("admin", "secret")
+	w := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	saved, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "z3_active: false")
+	assert.Contains(t, string(saved), "webrtc.html?stream=cameraman_01")
+}
