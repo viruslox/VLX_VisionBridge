@@ -5,9 +5,9 @@ database:
   dsn: "/opt/VLX_VisionBridge/var/visionbridge.db" # Path to the SQLite database file (stores layout templates and runtime logs).
 
 connector:
-  ipc_control_in: true                  # Enable inbound IPC control socket listener (receives real-time commands from VLX_ChatBridge).
-  group: "visionbridge"                 # System group assigned to the Unix domain socket (0770) for cross-service permission access.
-  control_socket: "/tmp/vlx_control.sock" # File path for the Unix domain control socket.
+  ipc_control_in: true                          # Enable inbound IPC control socket listener (receives real-time commands from VLX_ChatBridge).
+  group: "frameflow"                            # System group assigned to the Unix domain socket (0770) for cross-service permission access.
+  control_socket: "/opt/sockets/vlx_control.sock" # File path for the Unix domain control socket (shared with ChatBridge & FrameFlow hooks).
 
 output:
   active: true                          # Toggle the GStreamer egress encoding pipeline on/off.
@@ -19,6 +19,27 @@ output:
   audio_sample_rate: 44100              # Target audio sample rate in Hz (e.g., 44100 or 48000).
   destinations:
     - "rtmp://127.0.0.1:1999/streamout" # Output RTMP URI(s) (default points to the local MediaMTX egress sidecar).
+
+# Dynamic Egress Control (Live/Offline restream switch via local MediaMTX v3 REST API — replaces legacy CGI/sudo)
+# Each named target under 'targets' can be toggled live via Control API (POST /api/egress), Web GUI, or IPC (set_egress_state).
+# The 'enabled' flag is persisted atomically in this file (0600) and automatically reconciled against MediaMTX at startup.
+egress:
+  mediamtx_api_url: "http://127.0.0.1:9999" # Local MediaMTX egress Control API base URL.
+  targets: {}
+  # Example target definitions (keep stream keys inside this 0600 settings file):
+  # targets:
+  #   twitch:
+  #     enabled: false
+  #     path: "streamout_twitch"
+  #     always_available_file: "/opt/VLX_FrameFlow/media/fallback_48k_1080p.mp4"
+  #     run_on_ready: "ffmpeg -fflags nobuffer -i rtmp://127.0.0.1:1999/streamout_twitch -c copy -f flv rtmp://live.twitch.tv/app/<stream_key>"
+  #     run_on_ready_restart: true
+  #   youtube:
+  #     enabled: false
+  #     path: "streamout_youtube"
+  #     always_available_file: "/opt/VLX_FrameFlow/media/fallback_48k_1080p.mp4"
+  #     run_on_ready: "ffmpeg -fflags nobuffer -i rtmp://127.0.0.1:1999/streamout_youtube -c copy -f flv rtmps://a.rtmp.youtube.com/live2/<stream_key>"
+  #     run_on_ready_restart: true
 
 input:
   bg_color: "black"                     # Global Chromium canvas background color (CSS color name or hex).

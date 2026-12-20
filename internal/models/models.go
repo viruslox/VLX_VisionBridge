@@ -164,11 +164,27 @@ type ControlAPIConfig struct {
 	Pass     string `yaml:"pass" json:"pass"`
 }
 
+// EgressTarget defines a single restream path managed dynamically via MediaMTX v3 REST API.
+type EgressTarget struct {
+	Enabled             bool   `yaml:"enabled" json:"enabled"`
+	Path                string `yaml:"path" json:"path"`
+	AlwaysAvailableFile string `yaml:"always_available_file" json:"always_available_file"`
+	RunOnReady          string `yaml:"run_on_ready" json:"-"`
+	RunOnReadyRestart   bool   `yaml:"run_on_ready_restart" json:"run_on_ready_restart"`
+}
+
+// EgressSettings defines dynamic Live/Offline egress control against the local MediaMTX sidecar.
+type EgressSettings struct {
+	MediaMTXAPIURL string                  `yaml:"mediamtx_api_url" json:"mediamtx_api_url"`
+	Targets        map[string]EgressTarget `yaml:"targets" json:"targets"`
+}
+
 // Config is the root struct abstracting the config.yaml application state.
 type Config struct {
 	Database   DatabaseConfig    `yaml:"database"`
 	Connector  ConnectorSettings `yaml:"connector"`
 	Output     OutputSettings    `yaml:"output"`
+	Egress     EgressSettings    `yaml:"egress"`
 	Input      InputSettings     `yaml:"input"`
 	ControlAPI ControlAPIConfig  `yaml:"control_api"`
 }

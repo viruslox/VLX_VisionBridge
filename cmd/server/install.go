@@ -221,15 +221,17 @@ func setupDirectories(binDir, etcDir, varDir string) {
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		log.Fatalf("Failed to create bin dir: %v", err)
 	}
-	if err := os.MkdirAll(etcDir, 0755); err != nil {
+	if err := os.MkdirAll(etcDir, 0750); err != nil {
 		log.Fatalf("Failed to create etc dir: %v", err)
 	}
-	if err := os.MkdirAll(varDir, 0755); err != nil {
+	_ = os.Chmod(etcDir, 0750)
+	if err := os.MkdirAll(varDir, 0750); err != nil {
 		log.Fatalf("Failed to create var dir: %v", err)
 	}
+	_ = os.Chmod(varDir, 0750)
 }
 
-func copyExecutable(binDir string) {
+func copyExecutable(binDir string) bool {
 	exePath, err := os.Executable()
 	if err != nil {
 		log.Fatalf("Failed to get executable path: %v", err)
@@ -245,6 +247,7 @@ func copyExecutable(binDir string) {
 	}
 	fmt.Println("Copied executable to", destExe)
 
+	frontendInstalled := false
 	frontendExePath := filepath.Join(filepath.Dir(exePath), "VLX_VisionBridge_frontend")
 	frontendDestExe := filepath.Join(binDir, "VLX_VisionBridge_frontend")
 	frontendExeData, err := os.ReadFile(frontendExePath)
@@ -253,10 +256,12 @@ func copyExecutable(binDir string) {
 			log.Printf("Warning: Failed to write frontend executable: %v", err)
 		} else {
 			fmt.Println("Copied frontend executable to", frontendDestExe)
+			frontendInstalled = true
 		}
 	} else {
 		log.Printf("Warning: Failed to read frontend executable (it may not exist in the same directory): %v", err)
 	}
+	return frontendInstalled
 }
 
 func setupConfig(etcDir string) {
@@ -264,12 +269,14 @@ func setupConfig(etcDir string) {
 	if err := copyTemplate(configs.SettingsTemplate, configPath); err != nil {
 		log.Fatalf("Failed to handle visionbridge.settings: %v", err)
 	}
+	_ = os.Chmod(configPath, 0600)
 	fmt.Println("Configured settings template at", configPath)
 
 	frontendConfigPath := filepath.Join(etcDir, "frontend.settings")
 	if err := copyKeyValueTemplate(configs.FrontendSettingsTemplate, frontendConfigPath); err != nil {
 		log.Fatalf("Failed to handle frontend.settings: %v", err)
 	}
+	_ = os.Chmod(frontendConfigPath, 0600)
 	fmt.Println("Configured frontend settings at", frontendConfigPath)
 }
 
@@ -447,13 +454,21 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 		log.Fatalf("Failed to chown %s: %v", installBase, err)
 	}
 
-	// Best-effort: if the chatbridge user exists on the host, add it to selectedUser's group
-	// so /tmp/vlx_control.sock (0770) is accessible regardless of installation order.
+	// Best-effort: if the chatbridge user exists on the host, add it to selectedUser's group,
+	// and if the frameflow group exists, add selectedUser to it so /opt/sockets/vlx_control.sock (0770)
+	// is accessible regardless of installation order.
 	if err := exec.Command("id", "-u", "chatbridge").Run(); err == nil {
 		if err := exec.Command("usermod", "-a", "-G", selectedUser, "chatbridge").Run(); err != nil {
 			log.Printf("Warning: Failed to add 'chatbridge' to '%s' group: %v", selectedUser, err)
 		} else {
 			fmt.Printf("Added user 'chatbridge' to '%s' group for IPC socket access.\n", selectedUser)
+		}
+	}
+	if err := exec.Command("getent", "group", "frameflow").Run(); err == nil {
+		if err := exec.Command("usermod", "-a", "-G", "frameflow", selectedUser).Run(); err != nil {
+			log.Printf("Warning: Failed to add '%s' to 'frameflow' group: %v", selectedUser, err)
+		} else {
+			fmt.Printf("Added user '%s' to 'frameflow' group for /opt/sockets IPC access.\n", selectedUser)
 		}
 	}
 }
@@ -468,7 +483,7 @@ func Install() {
 
 	setupDirectories(binDir, etcDir, varDir)
 
-	copyExecutable(binDir)
+	frontendInstalled := copyExecutable(binDir)
 
 	settingsPath := filepath.Join(etcDir, "visionbridge.settings")
 	var groupWasSet, dsnWasSet bool
@@ -520,34 +535,156 @@ func Install() {
 
 	promptChromiumInstall()
 
-	generateSystemdService(selectedUser, installBase)
+	generateSystemdService(selectedUser, installBase, frontendInstalled)
 
 	fmt.Println("Installation complete.")
 }
 
-func generateSystemdService(selectedUser, installBase string) {
-	fmt.Println("Generating systemd service for user:", selectedUser)
-
-	serviceContent := fmt.Sprintf(`[Unit]
+// GenerateBackendSystemdUnit renders the hardened systemd unit for VLX_VisionBridge.
+// Note: ProtectHome, PrivateTmp, and MemoryDenyWriteExecute are intentionally omitted
+// because headless Chromium uses $HOME + V8 JIT, GStreamer uses ORC JIT, and Xvfb/PulseAudio
+// share /tmp sockets within the service.
+func GenerateBackendSystemdUnit(selectedUser, installBase string) string {
+	return fmt.Sprintf(`[Unit]
 Description=VLX VisionBridge Service
-After=network.target sound.target
+After=network-online.target sound.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=%s
+Group=%s
+WorkingDirectory=%s
 Environment="DISPLAY=:99"
 ExecStart=%s/bin/VLX_VisionBridge
 Restart=always
 RestartSec=3
 
+# Safe systemd hardening (Chromium V8 JIT + GStreamer ORC + Xvfb/PulseAudio compatible)
+UMask=0007
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
 [Install]
 WantedBy=multi-user.target
-`, selectedUser, installBase)
+`, selectedUser, selectedUser, installBase, installBase)
+}
 
+// GenerateFrontendSystemdUnit renders the hardened systemd unit for VLX_VisionBridge_frontend.
+func GenerateFrontendSystemdUnit(selectedUser, installBase, frontendSettingsPath string) string {
+	return fmt.Sprintf(`[Unit]
+Description=VLX VisionBridge Web Control Panel
+After=network-online.target visionbridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%s
+Group=%s
+WorkingDirectory=%s
+ExecStart=%s/bin/VLX_VisionBridge_frontend -config %s
+Restart=always
+RestartSec=3
+
+# Systemd sandboxing (read-only pure Go reverse proxy)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryDenyWriteExecute=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
+`, selectedUser, selectedUser, installBase, installBase, frontendSettingsPath)
+}
+
+// GenerateMediaMTXEgressSystemdUnit renders the hardened single-instance MediaMTX egress unit
+// (replacing the legacy mediamtx_live/mediamtx_offline dual-service CGI pattern).
+func GenerateMediaMTXEgressSystemdUnit(serviceUser, mediaMTXDir, configPath string) string {
+	return fmt.Sprintf(`[Unit]
+Description=VLX VisionBridge MediaMTX Egress Sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=%s
+Group=%s
+WorkingDirectory=%s
+ExecStart=%s/mediamtx %s
+Restart=on-failure
+RestartSec=6s
+
+# Systemd sandboxing (modern replacement for deprecated InaccessibleDirectories/ReadWriteDirectories)
+ProtectSystem=strict
+ReadWritePaths=%s
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0027
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
+`, serviceUser, serviceUser, mediaMTXDir, mediaMTXDir, configPath, mediaMTXDir)
+}
+
+func generateSystemdService(selectedUser, installBase string, frontendInstalled bool) {
+	fmt.Println("Generating systemd service for user:", selectedUser)
+
+	serviceContent := GenerateBackendSystemdUnit(selectedUser, installBase)
 	err := os.WriteFile("/etc/systemd/system/visionbridge.service", []byte(serviceContent), 0644)
 	if err != nil {
 		log.Printf("Failed to write systemd service file: %v", err)
 		return
+	}
+
+	if frontendInstalled {
+		frontendSettings := filepath.Join(installBase, "etc", "frontend.settings")
+		feContent := GenerateFrontendSystemdUnit(selectedUser, installBase, frontendSettings)
+		if err := os.WriteFile("/etc/systemd/system/visionbridge-frontend.service", []byte(feContent), 0644); err != nil {
+			log.Printf("Warning: Failed to write visionbridge-frontend.service: %v", err)
+		}
 	}
 
 	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
@@ -558,6 +695,11 @@ WantedBy=multi-user.target
 	if err := exec.Command("systemctl", "enable", "visionbridge.service").Run(); err != nil {
 		log.Printf("Failed to enable visionbridge.service: %v", err)
 		return
+	}
+	if frontendInstalled {
+		if err := exec.Command("systemctl", "enable", "visionbridge-frontend.service").Run(); err != nil {
+			log.Printf("Warning: Failed to enable visionbridge-frontend.service: %v", err)
+		}
 	}
 
 	fmt.Println("Successfully generated and enabled visionbridge.service")

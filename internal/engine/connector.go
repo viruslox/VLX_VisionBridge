@@ -48,8 +48,8 @@ func (pm *ProcessManager) StartConnectorListener() {
 		return
 	}
 
-	sockPath := "/tmp/vlx_control.sock"
-	groupName := "visionbridge"
+	sockPath := "/opt/sockets/vlx_control.sock"
+	groupName := "frameflow"
 	if pm.config != nil && pm.config.Connector.ControlSocket != "" {
 		sockPath = pm.config.Connector.ControlSocket
 	}
@@ -202,6 +202,10 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 				log.Printf("Failed to persist layer %s volume to configuration file: %v", zLayer, err)
 			}
 		}
+	} else if cmd.Action == "set_egress_state" {
+		if err := pm.SetEgressTargetState(cmd.Target, cmd.Payload.Enabled); err != nil {
+			log.Printf("Failed to switch egress target %q to enabled=%v: %v", cmd.Target, cmd.Payload.Enabled, err)
+		}
 	} else if cmd.Action == "trigger_alert" {
 		log.Printf("trigger_alert event directive received for target %s, text payload: %s", cmd.Target, cmd.Payload.Text)
 	} else if cmd.Action == "reload" && cmd.Target == "chromium" {
@@ -320,14 +324,37 @@ func (pm *ProcessManager) mutateConfigYAML(mutator func(root *yaml.Node) error) 
 		return fmt.Errorf("marshal config: %w", err)
 	}
 
-	tmpFile := configPath + ".tmp"
-	if err := os.WriteFile(tmpFile, out, 0644); err != nil {
+	perm := os.FileMode(0600)
+	if info, statErr := os.Stat(configPath); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(configPath), ".visionbridge-cfg-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpFile := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpFile)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp config: %w", err)
+	}
+	if _, err := tmp.Write(out); err != nil {
+		_ = tmp.Close()
 		return fmt.Errorf("write temp config: %w", err)
 	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp config: %w", err)
+	}
 	if err := os.Rename(tmpFile, configPath); err != nil {
-		os.Remove(tmpFile)
 		return fmt.Errorf("rename temp config: %w", err)
 	}
+	cleanup = false
 
 	return nil
 }

@@ -11,6 +11,10 @@ export function toggleOutput(enabled) {
   return post("api/output", { enabled });
 }
 
+export function toggleEgress(target, enabled) {
+  return post("api/egress", { target, enabled });
+}
+
 export function reloadChromium() {
   return post("api/chromium/reload", {});
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/user/VLX_VisionBridge/internal/config"
 	"github.com/user/VLX_VisionBridge/internal/db"
 	"github.com/user/VLX_VisionBridge/internal/engine"
+	"github.com/user/VLX_VisionBridge/internal/models"
 )
 
 func TestControlAPI_StatusGeometryTemplatesAndMedia(t *testing.T) {
@@ -113,4 +114,68 @@ chromium_source:
 	dbYaml, err := db.GetTemplate(dbConn, "disk_preset")
 	require.NoError(t, err)
 	assert.Contains(t, dbYaml, "disk_only_path")
+}
+
+func TestControlAPIEgressLiveOffline(t *testing.T) {
+	mtxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mtxSrv.Close()
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "visionbridge.settings")
+	raw := `egress:
+  mediamtx_api_url: "` + mtxSrv.URL + `"
+  targets:
+    twitch:
+      enabled: false
+      path: "streamout_twitch"
+      always_available_file: "/opt/VLX_FrameFlow/media/fallback.mp4"
+      run_on_ready: "ffmpeg -i rtmp://127.0.0.1:1999/streamout_twitch -c copy -f flv rtmp://live.twitch.tv/app/super_secret_key"
+      run_on_ready_restart: true
+`
+	require.NoError(t, os.WriteFile(cfgPath, []byte(raw), 0600))
+	t.Setenv("CONFIG_PATH", cfgPath)
+
+	pm := engine.NewProcessManager(nil)
+	pm.UpdateConfig(&models.Config{
+		Egress: models.EgressSettings{
+			MediaMTXAPIURL: mtxSrv.URL,
+			Targets: map[string]models.EgressTarget{
+				"twitch": {
+					Enabled:             false,
+					Path:                "streamout_twitch",
+					AlwaysAvailableFile: "/opt/VLX_FrameFlow/media/fallback.mp4",
+					RunOnReady:          "ffmpeg -i rtmp://127.0.0.1:1999/streamout_twitch -c copy -f flv rtmp://live.twitch.tv/app/super_secret_key",
+					RunOnReadyRestart:   true,
+				},
+			},
+		},
+	})
+	srv := New(pm, nil, "127.0.0.1", "0", "admin", "secret", nil)
+
+	// GET /api/egress must list twitch without leaking stream key
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/egress", nil)
+	reqGet.SetBasicAuth("admin", "secret")
+	wGet := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wGet, reqGet)
+	require.Equal(t, http.StatusOK, wGet.Code)
+	assert.Contains(t, wGet.Body.String(), `"name":"twitch"`)
+	assert.NotContains(t, wGet.Body.String(), "super_secret_key")
+
+	// POST /api/egress switches twitch live
+	body, _ := json.Marshal(map[string]interface{}{"target": "twitch", "enabled": true})
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/egress", bytes.NewReader(body))
+	reqPost.SetBasicAuth("admin", "secret")
+	wPost := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wPost, reqPost)
+	require.Equal(t, http.StatusOK, wPost.Code)
+
+	// POST /api/egress with unknown target -> 404
+	body404, _ := json.Marshal(map[string]interface{}{"target": "missing", "enabled": true})
+	req404 := httptest.NewRequest(http.MethodPost, "/api/egress", bytes.NewReader(body404))
+	req404.SetBasicAuth("admin", "secret")
+	w404 := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(w404, req404)
+	require.Equal(t, http.StatusNotFound, w404.Code)
 }

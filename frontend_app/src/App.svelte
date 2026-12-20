@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from "svelte";
-  import { getStatus, toggleOutput, reloadChromium, toggleLayer, setLayerGeometry, setVolume, listMedia, shutdown } from "./lib/api.js";
+  import { getStatus, toggleOutput, toggleEgress, reloadChromium, toggleLayer, setLayerGeometry, setVolume, listMedia, shutdown } from "./lib/api.js";
   import Templates from "./lib/Templates.svelte";
   import SystemStatus from "./lib/SystemStatus.svelte";
 
@@ -12,6 +12,7 @@
     resolution: "",
     framerate: 0,
     layers: [],
+    egress_targets: [],
     system_usage: { cpu: 0, ram: 0, swap: 0 },
   });
   let mediaItems = $state([]);
@@ -54,6 +55,17 @@
     busy = true;
     try {
       await toggleOutput(!status.output.active);
+      await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  async function onEgressToggle(target) {
+    busy = true;
+    try {
+      await toggleEgress(target.name, !target.enabled);
       await refresh();
     } catch (e) {
       error = e.message || String(e);
@@ -233,6 +245,18 @@
           Reload Chromium
         </button>
       </div>
+      {#if status.egress_targets && status.egress_targets.length > 0}
+        {#each status.egress_targets as target (target.name)}
+          <div class="row">
+            <span class="dot" class:on={target.enabled}></span>
+            <span class="name">Egress: {target.name}</span>
+            <span class="meta">path {target.path}{target.configured ? "" : " (no run_on_ready)"}</span>
+            <button class="toggle" class:active={target.enabled} disabled={busy} onclick={() => onEgressToggle(target)}>
+              {target.enabled ? "LIVE" : "OFFLINE"}
+            </button>
+          </div>
+        {/each}
+      {/if}
     </section>
 
     <section class="card">

@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -53,6 +54,7 @@ func New(pm *engine.ProcessManager, dbConn *sql.DB, bindAddr, port, user, pass s
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/api/output", s.auth(s.handleOutput))
+	mux.HandleFunc("/api/egress", s.auth(s.handleEgress))
 	mux.HandleFunc("/api/chromium/reload", s.auth(s.handleChromiumReload))
 	mux.HandleFunc("/api/layer", s.auth(s.handleLayer))
 	mux.HandleFunc("/api/layer/geometry", s.auth(s.handleLayerGeometry))
@@ -130,10 +132,11 @@ type statusResponse struct {
 	} `json:"chromium"`
 	OverlayServerActive bool          `json:"overlay_server_active"`
 	MediaFolderPath     string        `json:"media_folder_path"`
-	Resolution          string        `json:"resolution"`
-	Framerate           int           `json:"framerate"`
-	Layers              []layerStatus `json:"layers"`
-	SystemUsage         SystemUsage   `json:"system_usage"`
+	Resolution          string                      `json:"resolution"`
+	Framerate           int                         `json:"framerate"`
+	Layers              []layerStatus               `json:"layers"`
+	EgressTargets       []engine.EgressTargetStatus `json:"egress_targets"`
+	SystemUsage         SystemUsage                 `json:"system_usage"`
 }
 
 // layerState reads a Z-layer's fields by index from the flat ChromiumSource
@@ -184,6 +187,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Resolution = cfg.Input.Resolution
 	resp.Framerate = cfg.Input.Framerate
+	resp.EgressTargets = s.pm.ListEgressTargets()
 	resp.SystemUsage = GetSystemUsage()
 
 	for i := 0; i < layerCount; i++ {
@@ -224,6 +228,51 @@ func (s *Server) handleOutput(w http.ResponseWriter, r *http.Request) {
 		Payload: engine.ControlPayload{Enabled: req.Enabled},
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type egressReq struct {
+	Target  string `json:"target"`
+	Enabled bool   `json:"enabled"`
+}
+
+func (s *Server) handleEgress(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := s.pm.ConfigSnapshot()
+		apiURL := cfg.Egress.MediaMTXAPIURL
+		if apiURL == "" {
+			apiURL = "http://127.0.0.1:9999"
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"mediamtx_api_url": apiURL,
+			"targets":          s.pm.ListEgressTargets(),
+		})
+	case http.MethodPost:
+		var req egressReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+		if strings.TrimSpace(req.Target) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target is required"})
+			return
+		}
+		if err := s.pm.SetEgressTargetState(req.Target, req.Enabled); err != nil {
+			if errors.Is(err, engine.ErrUnknownEgressTarget) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":      true,
+			"target":  req.Target,
+			"enabled": req.Enabled,
+		})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET or POST required"})
+	}
 }
 
 type layerReq struct {

@@ -347,3 +347,74 @@ func TestFieldIsSet(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateSystemdUnitsAndPreserveEgressTargets(t *testing.T) {
+	backend := GenerateBackendSystemdUnit("visionbridge", "/opt/VLX_VisionBridge")
+	for _, want := range []string{
+		"User=visionbridge",
+		"Group=visionbridge",
+		"UMask=0007",
+		"NoNewPrivileges=true",
+		"ProtectKernelTunables=true",
+		"LockPersonality=true",
+	} {
+		if !containsStr(backend, want) {
+			t.Errorf("visionbridge backend unit missing %q:\n%s", want, backend)
+		}
+	}
+	// Must NOT break Chromium V8 JIT / $HOME / /tmp PulseAudio
+	for _, forbidden := range []string{"MemoryDenyWriteExecute=true", "ProtectHome=true", "PrivateTmp=true"} {
+		if containsStr(backend, forbidden) {
+			t.Errorf("visionbridge backend unit must NOT contain %q:\n%s", forbidden, backend)
+		}
+	}
+
+	frontend := GenerateFrontendSystemdUnit("visionbridge", "/opt/VLX_VisionBridge", "/opt/VLX_VisionBridge/etc/frontend.settings")
+	for _, want := range []string{
+		"ProtectSystem=strict",
+		"ProtectHome=true",
+		"PrivateTmp=true",
+		"MemoryDenyWriteExecute=true",
+	} {
+		if !containsStr(frontend, want) {
+			t.Errorf("visionbridge frontend unit missing %q:\n%s", want, frontend)
+		}
+	}
+
+	mtx := GenerateMediaMTXEgressSystemdUnit("frameflow", "/opt/mediamtx", "/opt/mediamtx/mediamtx_visionbridge.settings")
+	if !containsStr(mtx, "ProtectSystem=strict") || !containsStr(mtx, "ReadWritePaths=/opt/mediamtx") {
+		t.Errorf("mediamtx egress unit missing modern sandboxing:\n%s", mtx)
+	}
+	if containsStr(mtx, "InaccessibleDirectories=") || containsStr(mtx, "ReadWriteDirectories=") {
+		t.Errorf("mediamtx egress unit must not use deprecated directory directives:\n%s", mtx)
+	}
+
+	// Verify user-defined egress.targets survive config merge against template with targets: {}
+	tmp := t.TempDir()
+	dest := filepath.Join(tmp, "visionbridge.settings")
+	existing := []byte("egress:\n  mediamtx_api_url: \"http://127.0.0.1:9999\"\n  targets:\n    twitch:\n      enabled: true\n      path: \"streamout_twitch\"\n")
+	if err := os.WriteFile(dest, existing, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := []byte("egress:\n  mediamtx_api_url: \"http://127.0.0.1:9999\"\n  targets: {}\n")
+	if err := copyTemplate(tmpl, dest); err != nil {
+		t.Fatalf("copyTemplate failed: %v", err)
+	}
+	merged, _ := os.ReadFile(dest)
+	if !containsStr(string(merged), "streamout_twitch") {
+		t.Errorf("expected custom egress.targets.twitch to be preserved on merge, got:\n%s", string(merged))
+	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

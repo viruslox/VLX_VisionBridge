@@ -4,7 +4,7 @@
 # Privilege Dropping (User=, Group=) is enforced inside the generated unit to limit blast radius.
 ###############################################
 logLevel: info
-logDestinations: [syslog]
+logDestinations: [stdout]
 #logDestinations: [file]
 #logFile: /opt/mediamtx/visionbridge_mediamtx.log
 sysLogPrefix: visionbridge_mediamtx
@@ -47,7 +47,7 @@ pprof: no
 playback: no
 rtsp: no
 rtmp: yes
-rtmpAddress: :1999
+rtmpAddress: 127.0.0.1:1999
 rtmpEncryption: "no"
 rtmpsAddress: :1937
 rtmpServerKey:

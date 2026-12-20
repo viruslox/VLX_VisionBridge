@@ -2,7 +2,7 @@
 
 > **Part of the VLX Stream Flow ecosystem — Composition tier.**
 
-VLX VisionBridge acts as the headless video compositor. It accepts commands via a local Unix socket (`/tmp/vlx_control.sock`), which are usually issued by **ChatBridge** via the `ipc` transport.
+VLX VisionBridge acts as the headless video compositor. It accepts commands via a local Unix socket (`/opt/sockets/vlx_control.sock`, `0770`, group `frameflow`), which are usually issued by **ChatBridge** via the `ipc` transport.
 
 ---
 
@@ -87,6 +87,22 @@ Forces the headless Chromium DOM engine to restart entirely. Useful as a panic b
 }
 ```
 
+### 6. Dynamic MediaMTX Egress Live / Offline (`set_egress_state`)
+
+Toggles a named egress target defined under `egress.targets` in `visionbridge.settings` (e.g. `twitch`, `youtube`) by patching the local single-instance MediaMTX v3 REST API (`127.0.0.1:9999`) live without restarting MediaMTX or VisionBridge. The `enabled` flag is persisted atomically to `visionbridge.settings` (`0600`) and automatically reconciled at startup.
+
+**ChatBridge Action Structure:**
+```json
+{
+  "transport": "ipc",
+  "action": "set_egress_state",
+  "target": "twitch",
+  "payload": {
+    "enabled": true
+  }
+}
+```
+
 ---
 
 ## Control API REST Surface (`127.0.0.1:8770`)
@@ -96,20 +112,22 @@ The always-on Control API (used by `VLX_VisionBridge_frontend`) exposes the foll
 | Method & Path | Purpose |
 | :--- | :--- |
 | `GET /health` | Unauthenticated health check (`{"status":"ok"}`). |
-| `GET /api/status` | Full status of output, Chromium compositor, and all 13 Z-layers (`z0`–`z12`), including geometry (`x`, `y`, `width`, `height`). |
-| `POST /api/output` | Toggle `output.active` or `input.chromium_source.active` (`{"target":"output\|chromium","active":true}`). |
-| `POST /api/layer/toggle` | Toggle a Z-layer (`{"id":"z1","active":true}`). |
-| `POST /api/layer/path` | Update a Z-layer's media path/URL (`{"id":"z1","path":"webrtc.html?stream=cameraman"}`). |
-| `POST /api/layer/volume` | Update a Z-layer's volume 0–100 (`{"id":"z1","volume":80}`). |
-| `POST /api/layer/geometry` | Update a Z-layer's position and size, or `null` for Fullscreen (`{"id":"z1","x":1400,"y":50,"width":480,"height":270}`). |
+| `GET /api/status` | Full status of output, Chromium compositor, all 13 Z-layers (`z0`–`z12`), and configured egress targets (stream keys redacted). |
+| `POST /api/output` | Toggle `output.active` (`{"enabled":true}`). |
+| `GET /api/egress` | List configured MediaMTX egress targets (`name`, `path`, `enabled`, `configured`) without exposing stream keys. |
+| `POST /api/egress` | Switch a named egress target Live/Offline (`{"target":"twitch","enabled":true}`) via MediaMTX v3 REST API and persist to config. |
+| `POST /api/layer` | Toggle a Z-layer and optionally update its media path (`{"index":1,"enabled":true,"path":"webrtc.html?stream=cameraman_01"}`). |
+| `POST /api/volume` | Update a Z-layer's volume 0–100 (`{"index":1,"volume":80}`). |
+| `POST /api/layer/geometry` | Update a Z-layer's position and size, or `null` for Fullscreen (`{"index":1,"x":1400,"y":50,"width":480,"height":270}`). |
 | `POST /api/chromium/reload` | Reload the headless Chromium compositor engine. |
 | `GET /api/media` | List files and directories inside `input.media_folder_path` for quick UI autocomplete. |
 | `GET /api/templates` | List layout templates from both SQLite and `.yaml` files in the config folder. |
-| `POST /api/templates/save` | Snapshot current Z-layers to SQLite and `<name>.yaml`. |
+| `POST /api/templates/save` | Snapshot current Z-layers to SQLite. |
+| `POST /api/templates/save-file` | Snapshot current Z-layers to `<name>.yaml` on disk. |
 | `POST /api/templates/apply` | Apply a template from SQLite or disk `.yaml`. |
 | `POST /api/templates/import-file` | Import a disk-only `.yaml` template into the SQLite database. |
 | `POST /api/templates/delete` | Delete a template from SQLite and disk. |
-| `POST /api/shutdown` | Trigger graceful service shutdown (relaunched by systemd). |
+| `POST /api/shutdown` | Trigger graceful service shutdown (relaunched automatically in 3 s by systemd `Restart=always`). |
 
 ---
 

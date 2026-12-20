@@ -190,6 +190,7 @@ func (pm *ProcessManager) Start(ctx context.Context, config *models.Config) erro
 	pm.startOverlayServer(config)
 	go pm.monitor()
 	go pm.StartConnectorListener()
+	go pm.SyncAllEgress(pm.ctx)
 
 	return nil
 }
