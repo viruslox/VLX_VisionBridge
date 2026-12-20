@@ -99,9 +99,12 @@ git clone https://github.com/viruslox/VLX_VisionBridge.git
 cd VLX_VisionBridge
 ./build.sh
 
-# 2. Deploy (as root)
-./VLX_VisionBridge install
+# 2. Check environment / deploy or update (as root)
+sudo ./deploy --check
+sudo ./deploy
 ```
+
+`./deploy` auto-detects **INSTALL** vs **UPDATE**, checks GStreamer/Xvfb/PulseAudio/Chromium prerequisites, flags audio lingering conflicts and legacy CGI leftovers, stops active VisionBridge services before replacing binaries/configs/systemd units, enforces `loginctl disable-linger` for stable PulseAudio loopback, and restarts/verifies services cleanly.
 
 ## Core principles
 

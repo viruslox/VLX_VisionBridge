@@ -102,14 +102,6 @@ func SetupDatabase(dsn string) *sql.DB {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "install" {
-		if os.Geteuid() != 0 {
-			log.Fatalf("Error: 'install' must be run as root.")
-		}
-		Install()
-		os.Exit(0)
-	}
-
 	if err := CheckEUID(os.Geteuid()); err != nil {
 		log.Fatalf("%v", err)
 	}

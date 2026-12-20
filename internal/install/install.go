@@ -1,8 +1,9 @@
-package main
+package install
 
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -11,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/user/VLX_VisionBridge/configs"
-	"github.com/user/VLX_VisionBridge/internal/db"
 	"gopkg.in/yaml.v3"
 )
 
@@ -231,37 +231,77 @@ func setupDirectories(binDir, etcDir, varDir string) {
 	_ = os.Chmod(varDir, 0750)
 }
 
-func copyExecutable(binDir string) bool {
-	exePath, err := os.Executable()
+// copyFileAtomic copies src to dst atomically via temp file + chmod + sync + rename.
+func copyFileAtomic(src, dst string, mode os.FileMode) error {
+	srcInfo, err := os.Stat(src)
 	if err != nil {
-		log.Fatalf("Failed to get executable path: %v", err)
+		return err
 	}
+	if dstInfo, err := os.Stat(dst); err == nil && os.SameFile(srcInfo, dstInfo) {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
 
-	destExe := filepath.Join(binDir, "VLX_VisionBridge")
-	exeData, err := os.ReadFile(exePath)
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".vlx-install-*.tmp")
 	if err != nil {
-		log.Fatalf("Failed to read executable: %v", err)
+		return err
 	}
-	if err := os.WriteFile(destExe, exeData, 0755); err != nil {
-		log.Fatalf("Failed to write executable: %v", err)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
 	}
-	fmt.Println("Copied executable to", destExe)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func copyExecutablesFromDir(sourceDir, binDir string) (bool, error) {
+	backendSrc := filepath.Join(sourceDir, "VLX_VisionBridge")
+	backendDst := filepath.Join(binDir, "VLX_VisionBridge")
+	if err := copyFileAtomic(backendSrc, backendDst, 0755); err != nil {
+		return false, fmt.Errorf("copy backend binary: %w", err)
+	}
+	fmt.Println("Installed binary:", backendDst)
 
 	frontendInstalled := false
-	frontendExePath := filepath.Join(filepath.Dir(exePath), "VLX_VisionBridge_frontend")
-	frontendDestExe := filepath.Join(binDir, "VLX_VisionBridge_frontend")
-	frontendExeData, err := os.ReadFile(frontendExePath)
-	if err == nil {
-		if err := os.WriteFile(frontendDestExe, frontendExeData, 0755); err != nil {
-			log.Printf("Warning: Failed to write frontend executable: %v", err)
+	frontendSrc := filepath.Join(sourceDir, "VLX_VisionBridge_frontend")
+	if _, err := os.Stat(frontendSrc); err == nil {
+		frontendDst := filepath.Join(binDir, "VLX_VisionBridge_frontend")
+		if err := copyFileAtomic(frontendSrc, frontendDst, 0755); err != nil {
+			log.Printf("Warning: Failed to copy frontend executable: %v", err)
 		} else {
-			fmt.Println("Copied frontend executable to", frontendDestExe)
+			fmt.Println("Installed binary:", frontendDst)
 			frontendInstalled = true
 		}
 	} else {
-		log.Printf("Warning: Failed to read frontend executable (it may not exist in the same directory): %v", err)
+		log.Printf("Warning: Frontend executable not found at %s (skipping frontend).", frontendSrc)
 	}
-	return frontendInstalled
+	return frontendInstalled, nil
 }
 
 func setupConfig(etcDir string) {
@@ -486,55 +526,7 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 	}
 }
 
-func Install() {
-	fmt.Println("Starting installation of VLX_VisionBridge...")
-
-	installBase := "/opt/VLX_VisionBridge"
-	binDir := filepath.Join(installBase, "bin")
-	etcDir := filepath.Join(installBase, "etc")
-	varDir := filepath.Join(installBase, "var")
-
-	setupDirectories(binDir, etcDir, varDir)
-
-	frontendInstalled := copyExecutable(binDir)
-
-	settingsPath := filepath.Join(etcDir, "visionbridge.settings")
-	var groupWasSet, dsnWasSet bool
-	if raw, err := os.ReadFile(settingsPath); err == nil {
-		groupWasSet = fieldIsSet(raw, "connector", "group")
-		dsnWasSet = fieldIsSet(raw, "database", "dsn")
-	}
-	// If the file doesn't exist yet, both flags stay false — correct, since on
-	// a true fresh install nothing has been set and the defaults should apply.
-
-	setupConfig(etcDir)
-
-	dbPath := filepath.Join(varDir, "visionbridge.db")
-	dbConn, err := db.InitDB(dbPath)
-	if err != nil {
-		log.Fatalf("Failed to initialize database at %s: %v", dbPath, err)
-	}
-	if err := db.SetupTemplatesTable(dbConn); err != nil {
-		log.Fatalf("Failed to setup templates table: %v", err)
-	}
-	if err := db.SetupTables(dbConn); err != nil {
-		log.Fatalf("Failed to setup database tables: %v", err)
-	}
-	dbConn.Close()
-
-	users := getEligibleUsers()
-	selectedUser := promptUser(users)
-
-	setupUserAndSettings(installBase, etcDir, varDir, selectedUser, groupWasSet, dsnWasSet)
-
-	fmt.Println("Removing pipewire and disabling lingering for users...")
-	if err := exec.Command("apt-get", "purge", "-y", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-audio").Run(); err != nil {
-		log.Printf("Warning: Failed to purge pipewire packages: %v", err)
-	}
-	if err := exec.Command("apt-get", "autoremove", "-y").Run(); err != nil {
-		log.Printf("Warning: Failed to autoremove packages: %v", err)
-	}
-
+func disableAudioLingering(users []string, selectedUser string) {
 	// CRITICAL AUDIO CONSTRAINT: Do NOT remove disable-linger across all system users.
 	// Any user with systemd lingering enabled can spawn background user audio daemons
 	// that conflict with and destabilize VisionBridge's isolated PulseAudio loopback.
@@ -544,13 +536,9 @@ func Install() {
 	if selectedUser != "visionbridge" {
 		_ = exec.Command("loginctl", "disable-linger", "visionbridge").Run()
 	}
-	_ = exec.Command("loginctl", "disable-linger", selectedUser).Run()
-
-	promptChromiumInstall()
-
-	generateSystemdService(selectedUser, installBase, frontendInstalled)
-
-	fmt.Println("Installation complete.")
+	if selectedUser != "" {
+		_ = exec.Command("loginctl", "disable-linger", selectedUser).Run()
+	}
 }
 
 // GenerateBackendSystemdUnit renders the hardened systemd unit for VLX_VisionBridge.

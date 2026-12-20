@@ -8,7 +8,7 @@ echo "Cleaning VLX_VisionBridge build artifacts and caches..."
 
 # Remove main build outputs
 rm -rf build/ bin/
-rm -f VLX_VisionBridge VLX_VisionBridge_frontend server
+rm -f VLX_VisionBridge VLX_VisionBridge_frontend deploy server
 
 # Remove frontend artifacts
 rm -rf frontend_app/node_modules/ frontend_app/dist/ frontend_app/.svelte-kit/ node_modules/ internal/ui/dist/
