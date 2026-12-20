@@ -184,6 +184,55 @@ func (pm *ProcessManager) SetEgressTargetState(targetName string, enabled bool) 
 	return nil
 }
 
+// UpdateEgress hot-reloads the egress configuration from disk without restarting
+// GStreamer or Chromium, pushing MediaMTX REST API patches only for targets whose
+// definition actually changed compared to the in-memory state.
+func (pm *ProcessManager) UpdateEgress(newCfg *models.Config) {
+	if newCfg == nil {
+		return
+	}
+	pm.mu.Lock()
+	var oldTargets map[string]models.EgressTarget
+	if pm.config != nil {
+		oldTargets = pm.config.Egress.Targets
+		pm.config.Egress = newCfg.Egress
+	}
+	apiURL := newCfg.Egress.MediaMTXAPIURL
+	changed := make(map[string]models.EgressTarget)
+	for name, t := range newCfg.Egress.Targets {
+		if prev, ok := oldTargets[name]; !ok || prev != t {
+			changed[name] = t
+		}
+	}
+	parentCtx := pm.ctx
+	pm.mu.Unlock()
+
+	if len(changed) == 0 {
+		return
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	names := make([]string, 0, len(changed))
+	for k := range changed {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		t := changed[name]
+		if strings.TrimSpace(t.Path) == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+		if err := ApplyEgressTarget(ctx, nil, apiURL, t); err != nil {
+			log.Printf("Egress hot-reload failed for target %q: %v", name, err)
+		} else {
+			log.Printf("Egress hot-reload applied target %q (path=%s, enabled=%v).", name, t.Path, t.Enabled)
+		}
+		cancel()
+	}
+}
+
 // SyncAllEgress reconciles all configured egress targets against MediaMTX at startup,
 // retrying briefly to handle boot ordering when MediaMTX is still initializing.
 func (pm *ProcessManager) SyncAllEgress(ctx context.Context) {

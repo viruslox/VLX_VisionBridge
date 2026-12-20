@@ -471,6 +471,19 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 			fmt.Printf("Added user '%s' to 'frameflow' group for /opt/sockets IPC access.\n", selectedUser)
 		}
 	}
+
+	// Ensure /opt/sockets exists (0770, group frameflow if present) so VisionBridge can bind
+	// vlx_control.sock and ChatBridge can mount ReadWritePaths without boot-order races.
+	if err := os.MkdirAll("/opt/sockets", 0770); err != nil {
+		log.Printf("Warning: Failed to create /opt/sockets: %v", err)
+	} else {
+		_ = os.Chmod("/opt/sockets", 0770)
+		sockGroup := selectedUser
+		if err := exec.Command("getent", "group", "frameflow").Run(); err == nil {
+			sockGroup = "frameflow"
+		}
+		_ = exec.Command("chown", fmt.Sprintf("%s:%s", selectedUser, sockGroup), "/opt/sockets").Run()
+	}
 }
 
 func Install() {
@@ -614,6 +627,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 
@@ -661,6 +675,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 

@@ -162,3 +162,67 @@ func TestSetEgressTargetStatePersists0600AndIPCDispatch(t *testing.T) {
 		t.Fatalf("SECURITY: stream key leaked in ListEgressTargets JSON: %s", string(marshaled))
 	}
 }
+
+func TestWriteSettingsScalarInsertsMissingEnabledAndHotReload(t *testing.T) {
+	var patchCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		patchCount++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "visionbridge.settings")
+	// Note: 'enabled' key intentionally omitted on target
+	initialYAML := "egress:\n  mediamtx_api_url: \"" + srv.URL + "\"\n  targets:\n    youtube:\n      path: \"streamout_youtube\"\n      run_on_ready: \"ffmpeg -i rtmp://127.0.0.1:1999/streamout_youtube\"\n"
+	if err := os.WriteFile(cfgPath, []byte(initialYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", cfgPath)
+
+	pm := NewProcessManager(nil)
+	pm.config = &models.Config{
+		Egress: models.EgressSettings{
+			MediaMTXAPIURL: srv.URL,
+			Targets: map[string]models.EgressTarget{
+				"youtube": {
+					Path:       "streamout_youtube",
+					RunOnReady: "ffmpeg -i rtmp://127.0.0.1:1999/streamout_youtube",
+				},
+			},
+		},
+	}
+
+	if err := pm.SetEgressTargetState("youtube", true); err != nil {
+		t.Fatalf("SetEgressTargetState failed: %v", err)
+	}
+	saved, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(saved), "enabled: true") {
+		t.Fatalf("expected missing 'enabled' key to be inserted into YAML, got:\n%s", string(saved))
+	}
+
+	// Self-echo hot-reload with identical state must not send redundant MediaMTX PATCH
+	before := patchCount
+	pm.UpdateEgress(&models.Config{Egress: pm.config.Egress})
+	if patchCount != before {
+		t.Errorf("expected no redundant PATCH on unchanged UpdateEgress, got %d extra", patchCount-before)
+	}
+
+	// External edit changing target must trigger PATCH via UpdateEgress
+	updated := &models.Config{
+		Egress: models.EgressSettings{
+			MediaMTXAPIURL: srv.URL,
+			Targets: map[string]models.EgressTarget{
+				"youtube": {
+					Enabled:    false,
+					Path:       "streamout_youtube",
+					RunOnReady: "ffmpeg -i rtmp://127.0.0.1:1999/streamout_youtube",
+				},
+			},
+		},
+	}
+	pm.UpdateEgress(updated)
+	if patchCount != before+1 {
+		t.Errorf("expected 1 PATCH on modified UpdateEgress, got %d", patchCount-before)
+	}
+}

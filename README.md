@@ -56,7 +56,7 @@ flowchart LR
     CB   -- "HTTP Control API :8780" --> PF
     PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
-    CB   -- "IPC /tmp/vlx_control.sock" --> VB
+    CB   -- "IPC /opt/sockets/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
     VMTX -- "RTMPS" --> TW
     CB   -- "EventSub · Helix · API" --> TW
@@ -86,6 +86,21 @@ VisionBridge is a Cloud-Native "sidecar" compositor built on three pillars:
 ```bash
 apt-get install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
                 gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+```
+
+## Installation & build
+
+VisionBridge follows the ecosystem **"Build as User, Install as Root"** workflow.
+
+```bash
+# 1. Clone and build (as a normal user)
+mkdir -p ~/Projects && cd ~/Projects
+git clone https://github.com/viruslox/VLX_VisionBridge.git
+cd VLX_VisionBridge
+./build.sh
+
+# 2. Deploy (as root)
+./VLX_VisionBridge install
 ```
 
 ## Core principles
@@ -119,7 +134,7 @@ input:
 
 ## Configuration reference
 
-VisionBridge is configured via a YAML settings file with five primary sections: `database`, `connector`, `output`, `input`, and `control_api`.
+VisionBridge is configured via a YAML settings file with six primary sections: `database`, `connector`, `output`, `egress`, `input`, and `control_api`.
 
 ### `database`
 - `dsn` — path to the SQLite database file.
@@ -127,7 +142,7 @@ VisionBridge is configured via a YAML settings file with five primary sections: 
 ### `connector`
 - `ipc_control_in` — enable the inbound IPC control listener (**VisionBridge is the listener**; ChatBridge is the writer).
 - `group` — user group owning the control socket.
-- `control_socket` — Unix domain socket path (default `/tmp/vlx_control.sock`).
+- `control_socket` — Unix domain socket path (default `/opt/sockets/vlx_control.sock`).
 
 ### `output`
 - `active` — toggle streaming output.
@@ -135,6 +150,10 @@ VisionBridge is configured via a YAML settings file with five primary sections: 
 - `fps`, `video_bitrate`, `audio_bitrate`, `audio_sample_rate` — encode parameters (keyframe interval `key-int-max` is computed dynamically as `fps * 2`).
 - `video_preset` — GStreamer `x264enc` speed preset (default `veryfast`; options: `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`).
 - `destinations` — array of output URIs (default `rtmp://127.0.0.1:1999/streamout` → local MediaMTX).
+
+### `egress`
+- `mediamtx_api_url` — local MediaMTX egress v3 REST API base URL (default `http://127.0.0.1:9999`).
+- `targets` — map of named egress targets (e.g. `twitch`, `youtube`), each defining `enabled`, `path` (e.g. `streamout_twitch`), `always_available_file`, `run_on_ready`, and `run_on_ready_restart`. Live/Offline switching is handled natively via `GET/POST /api/egress`, IPC `set_egress_state`, and the Web GUI — replacing legacy Apache CGI + `sudoers` wrappers.
 
 ### `input`
 - `bg_color`, `resolution` (master canvas), `framerate`.
@@ -147,7 +166,7 @@ VisionBridge is configured via a YAML settings file with five primary sections: 
 - `enable`, `bind_address`, `port` (default `8770`), `user`, `pass`.
 
 ### Frontend (`frontend.settings`)
-- `bind_address` / `bind_port` (default `8091`) — GUI web server.
+- `bind_address` / `bind_port` (default `127.0.0.1:8091`) — GUI web server.
 - `VB_GUI_USER` / `VB_GUI_PASS` — GUI Basic Auth.
 - `backend_address` / `backend_port` / `backend_user` / `backend_pass` — must match the `control_api` block.
 

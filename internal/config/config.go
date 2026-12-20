@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -32,35 +33,37 @@ func LoadConfig(path string) (*models.Config, error) {
 type DiffResult struct {
 	RequiresRestart      bool
 	RequiresFilterUpdate bool
+	RequiresEgressSync   bool
 }
 
-// DiffConfigs determines if a change requires a full GStreamer pipeline restart
-// or a live DOM overlay/filter synchronization over WebSocket.
+// DiffConfigs determines if a change requires a full GStreamer pipeline restart,
+// a live DOM overlay/filter synchronization over WebSocket, or an egress target sync.
 func DiffConfigs(oldConfig, newConfig *models.Config) DiffResult {
 	if oldConfig == nil || newConfig == nil {
-		return DiffResult{RequiresRestart: true}
+		return DiffResult{RequiresRestart: true, RequiresEgressSync: true}
 	}
+
+	var res DiffResult
+	res.RequiresEgressSync = !reflect.DeepEqual(oldConfig.Egress, newConfig.Egress)
 
 	if oldConfig.Input.Resolution != newConfig.Input.Resolution ||
 		oldConfig.Input.Framerate != newConfig.Input.Framerate ||
 		oldConfig.Input.ChromiumSource.Active != newConfig.Input.ChromiumSource.Active ||
 		oldConfig.Input.OverlayServerActive != newConfig.Input.OverlayServerActive ||
 		oldConfig.Input.OverlayServerPort != newConfig.Input.OverlayServerPort ||
-		oldConfig.Input.MediaFolderPath != newConfig.Input.MediaFolderPath {
-		return DiffResult{RequiresRestart: true}
-	}
-
-	if outputsRequireRestart(oldConfig.Output, newConfig.Output) {
-		return DiffResult{RequiresRestart: true}
+		oldConfig.Input.MediaFolderPath != newConfig.Input.MediaFolderPath ||
+		outputsRequireRestart(oldConfig.Output, newConfig.Output) {
+		res.RequiresRestart = true
+		return res
 	}
 
 	if oldConfig.Input.BgColor != newConfig.Input.BgColor ||
 		chromiumLayerDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) ||
 		chromiumVolumeDiff(oldConfig.Input.ChromiumSource, newConfig.Input.ChromiumSource) {
-		return DiffResult{RequiresFilterUpdate: true}
+		res.RequiresFilterUpdate = true
 	}
 
-	return DiffResult{}
+	return res
 }
 
 func chromiumLayerDiff(old, new models.ChromiumSource) bool {
@@ -302,7 +305,7 @@ func (w *Watcher) watchEvents(ctx context.Context, watcher *fsnotify.Watcher) {
 			w.current = newCfg
 			w.mu.Unlock()
 
-			if diff.RequiresRestart || diff.RequiresFilterUpdate {
+			if diff.RequiresRestart || diff.RequiresFilterUpdate || diff.RequiresEgressSync {
 				if w.onChange != nil {
 					w.onChange(newCfg, diff)
 				}

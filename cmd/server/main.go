@@ -60,13 +60,19 @@ func ResolveDSN(envDSN string, configDSN string) string {
 
 // HandleConfigChange processes configuration changes.
 func HandleConfigChange(pm ProcessUpdater, newCfg *models.Config, diff config.DiffResult) {
-	log.Printf("Configuration changed. Restart required: %v, Filter update required: %v", diff.RequiresRestart, diff.RequiresFilterUpdate)
+	log.Printf("Configuration changed. Restart required: %v, Filter update required: %v, Egress sync required: %v",
+		diff.RequiresRestart, diff.RequiresFilterUpdate, diff.RequiresEgressSync)
 	if diff.RequiresRestart {
 		log.Println("Restarting GStreamer process due to configuration change...")
 		pm.UpdateConfig(newCfg)
 	} else if diff.RequiresFilterUpdate {
 		log.Println("Filter update required. Applying live-update via IPC...")
 		pm.UpdateFilter(newCfg)
+	}
+	if diff.RequiresEgressSync {
+		if eu, ok := pm.(interface{ UpdateEgress(*models.Config) }); ok {
+			eu.UpdateEgress(newCfg)
+		}
 	}
 }
 

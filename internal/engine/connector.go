@@ -75,16 +75,10 @@ func (pm *ProcessManager) StartConnectorListener() {
 		log.Printf("Warning: Unable to assign permissions on socket descriptor %s: %v", sockPath, err)
 	}
 
-	var uid, gid int = -1, -1
-
-	u, err := user.Lookup("visionbridge")
-	if err != nil {
-		log.Printf("Warning: System user 'visionbridge' unresolved, bypassing UID ownership assignment.")
-	} else {
-		if parsedUID, err := strconv.Atoi(u.Uid); err == nil {
-			uid = parsedUID
-		}
-	}
+	// Use current process UID (never hardcode "visionbridge") so custom service users
+	// don't fail chown with EPERM when running non-root.
+	uid := os.Getuid()
+	gid := -1
 
 	g, err := user.LookupGroup(groupName)
 	if err != nil {
@@ -95,7 +89,7 @@ func (pm *ProcessManager) StartConnectorListener() {
 		}
 	}
 
-	if uid != -1 || gid != -1 {
+	if gid != -1 {
 		if err := os.Chown(sockPath, uid, gid); err != nil {
 			log.Printf("Warning: Failed to execute ownership assignment on socket %s: %v", sockPath, err)
 		} else {
@@ -386,7 +380,14 @@ func (pm *ProcessManager) writeSettingsScalar(keys []string, value string) error
 					}
 				}
 				if !found {
-					return fmt.Errorf("key %q not found in config mapping", key)
+					valNode := &yaml.Node{Kind: yaml.ScalarNode, Value: value}
+					if value == "null" {
+						valNode.Tag = "!!null"
+					}
+					current.Content = append(current.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Value: key},
+						valNode,
+					)
 				}
 			} else {
 				next := mappingValue(current, key)

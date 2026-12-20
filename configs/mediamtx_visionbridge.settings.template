@@ -19,8 +19,8 @@ runOnDisconnect:
 
 authMethod: internal
 authInternalUsers:
-  - user: visionbridge
-    pass: []
+  - user: any
+    pass:
     ips:
       - '127.0.0.1'
       - '::1'
@@ -29,13 +29,6 @@ authInternalUsers:
         path: ~^(streamout)
       - action: read
         path: ~^(streamout)
-
-  - user: any
-    pass:
-    ips:
-      - '127.0.0.1'
-      - '::1'
-    permissions:
       - action: api
       - action: metrics
       - action: pprof
