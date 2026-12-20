@@ -684,38 +684,95 @@ WantedBy=multi-user.target
 `, serviceUser, serviceUser, mediaMTXDir, mediaMTXDir, configPath, mediaMTXDir)
 }
 
-func generateSystemdService(selectedUser, installBase string, frontendInstalled bool) {
-	fmt.Println("Generating systemd service for user:", selectedUser)
-
-	serviceContent := GenerateBackendSystemdUnit(selectedUser, installBase)
-	err := os.WriteFile("/etc/systemd/system/visionbridge.service", []byte(serviceContent), 0644)
-	if err != nil {
-		log.Printf("Failed to write systemd service file: %v", err)
-		return
+// SyncSystemdUnitFile compares content against unitPath and atomically writes
+// the unit file (0644) only if missing or changed, returning ("created"|"updated"|"unchanged", changed, err).
+func SyncSystemdUnitFile(unitPath, content string) (string, bool, error) {
+	existing, err := os.ReadFile(unitPath)
+	if err == nil {
+		if string(existing) == content {
+			return "unchanged", false, nil
+		}
+		if writeErr := writeFileAtomic(unitPath, []byte(content), 0644); writeErr != nil {
+			return "", false, writeErr
+		}
+		_ = os.Chmod(unitPath, 0644)
+		return "updated", true, nil
 	}
+	if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0755); err != nil {
+		return "", false, err
+	}
+	if writeErr := writeFileAtomic(unitPath, []byte(content), 0644); writeErr != nil {
+		return "", false, writeErr
+	}
+	_ = os.Chmod(unitPath, 0644)
+	return "created", true, nil
+}
+
+func generateSystemdService(selectedUser, installBase string, frontendInstalled bool) {
+	fmt.Println("Synchronizing systemd units for user:", selectedUser)
+
+	updatedUnits := make([]string, 0, 3)
+	syncUnit := func(unitPath, unitName, content string) {
+		status, changed, err := SyncSystemdUnitFile(unitPath, content)
+		if err != nil {
+			log.Printf("Warning: Failed to sync systemd unit %s: %v", unitPath, err)
+			return
+		}
+		fmt.Printf("Systemd unit %s (%s): %s\n", unitName, unitPath, status)
+		if changed {
+			updatedUnits = append(updatedUnits, unitName)
+		}
+	}
+
+	syncUnit(
+		"/etc/systemd/system/visionbridge.service",
+		"visionbridge.service",
+		GenerateBackendSystemdUnit(selectedUser, installBase),
+	)
 
 	if frontendInstalled {
 		frontendSettings := filepath.Join(installBase, "etc", "frontend.settings")
-		feContent := GenerateFrontendSystemdUnit(selectedUser, installBase, frontendSettings)
-		if err := os.WriteFile("/etc/systemd/system/visionbridge-frontend.service", []byte(feContent), 0644); err != nil {
-			log.Printf("Warning: Failed to write visionbridge-frontend.service: %v", err)
+		syncUnit(
+			"/etc/systemd/system/visionbridge-frontend.service",
+			"visionbridge-frontend.service",
+			GenerateFrontendSystemdUnit(selectedUser, installBase, frontendSettings),
+		)
+	}
+
+	// If the single-instance MediaMTX egress unit is already deployed on this host,
+	// keep its hardening directives synchronized on every install/upgrade without
+	// interfering with legacy mediamtx_live/mediamtx_offline units.
+	egressUnitPath := "/etc/systemd/system/visionbridge-mediamtx.service"
+	if _, err := os.Stat(egressUnitPath); err == nil {
+		egressCfg := filepath.Join(installBase, "etc", "mediamtx_visionbridge.settings")
+		if _, cfgErr := os.Stat(egressCfg); cfgErr != nil {
+			egressCfg = "/opt/mediamtx/mediamtx_visionbridge.settings"
+		}
+		egressUser := selectedUser
+		if exec.Command("id", "-u", "frameflow").Run() == nil {
+			egressUser = "frameflow"
+		}
+		syncUnit(
+			egressUnitPath,
+			"visionbridge-mediamtx.service",
+			GenerateMediaMTXEgressSystemdUnit(egressUser, "/opt/mediamtx", egressCfg),
+		)
+	}
+
+	if len(updatedUnits) > 0 {
+		if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
+			log.Printf("Warning: Failed to reload systemd daemon: %v", err)
+		}
+		for _, u := range updatedUnits {
+			if err := exec.Command("systemctl", "enable", u).Run(); err != nil {
+				log.Printf("Warning: Failed to enable %s: %v", u, err)
+			}
+			if exec.Command("systemctl", "is-active", "--quiet", u).Run() == nil {
+				fmt.Printf("  Note: %s is currently active with an older unit definition — run: systemctl restart %s\n", u, u)
+			}
 		}
 	}
-
-	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
-		log.Printf("Failed to reload systemd daemon: %v", err)
-		return
-	}
-
-	if err := exec.Command("systemctl", "enable", "visionbridge.service").Run(); err != nil {
-		log.Printf("Failed to enable visionbridge.service: %v", err)
-		return
-	}
-	if frontendInstalled {
-		if err := exec.Command("systemctl", "enable", "visionbridge-frontend.service").Run(); err != nil {
-			log.Printf("Warning: Failed to enable visionbridge-frontend.service: %v", err)
-		}
-	}
-
-	fmt.Println("Successfully generated and enabled visionbridge.service")
 }

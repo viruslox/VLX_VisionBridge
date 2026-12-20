@@ -404,6 +404,21 @@ func TestGenerateSystemdUnitsAndPreserveEgressTargets(t *testing.T) {
 	if !containsStr(string(merged), "streamout_twitch") {
 		t.Errorf("expected custom egress.targets.twitch to be preserved on merge, got:\n%s", string(merged))
 	}
+
+	// Verify SyncSystemdUnitFile lifecycle: created -> unchanged -> updated
+	unitPath := filepath.Join(tmp, "visionbridge.service")
+	st, ch, err := SyncSystemdUnitFile(unitPath, backend)
+	if err != nil || st != "created" || !ch {
+		t.Fatalf("expected created/true, got %q/%v err=%v", st, ch, err)
+	}
+	st, ch, err = SyncSystemdUnitFile(unitPath, backend)
+	if err != nil || st != "unchanged" || ch {
+		t.Fatalf("expected unchanged/false, got %q/%v err=%v", st, ch, err)
+	}
+	st, ch, err = SyncSystemdUnitFile(unitPath, backend+"\n# updated\n")
+	if err != nil || st != "updated" || !ch {
+		t.Fatalf("expected updated/true, got %q/%v err=%v", st, ch, err)
+	}
 }
 
 func containsStr(s, sub string) bool {
