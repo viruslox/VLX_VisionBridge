@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,4 +166,75 @@ func TestProcessManager_UpdateConfig(t *testing.T) {
 	// Note: The assertion expecting a process termination has been removed.
 	// As per the new architecture, UpdateConfig relies purely on WebSocket updates 
 	// and explicitly preserves process state.
+}
+
+func TestMonitor_StopsWhenOutputInactive(t *testing.T) {
+	pm := NewProcessManager(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	pm.ctx = ctx
+	pm.cancel = cancel
+	pm.isRunning = true
+	pm.config = &models.Config{
+		Output: models.OutputSettings{Active: false},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		pm.monitor()
+		close(done)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	pm.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("monitor() leaked and did not exit on Stop() while Output.Active == false")
+	}
+}
+
+func TestBuildWebRTCHTML_SafeCleanupAndReconnect(t *testing.T) {
+	html := buildWebRTCHTML("black; background-image: url(evil)")
+	if strings.Contains(html, "background-image") {
+		t.Fatalf("expected unsafe CSS bgColor to be sanitized, got:\n%s", html)
+	}
+	for _, want := range []string{
+		"closeActivePC()",
+		"scheduleRetry(",
+		"oniceconnectionstatechange",
+		"map(encodeURIComponent)",
+		"catch (err)",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("expected webrtc.html to contain %q", want)
+		}
+	}
+}
+
+func TestIsLocalOverlayOriginAndHelpers(t *testing.T) {
+	allowed := []string{"", "null", "http://127.0.0.1:50051", "http://localhost:50051", "https://[::1]:8443"}
+	for _, o := range allowed {
+		if !isLocalOverlayOrigin(o) {
+			t.Errorf("expected origin %q to be allowed", o)
+		}
+	}
+	denied := []string{"https://evil.example", "http://192.168.1.50:50051", "http://127.0.0.1.evil.com"}
+	for _, o := range denied {
+		if isLocalOverlayOrigin(o) {
+			t.Errorf("expected origin %q to be denied", o)
+		}
+	}
+	if got := sanitizeCSSColor("#1a2b3c"); got != "#1a2b3c" {
+		t.Errorf("sanitizeCSSColor valid hex = %q", got)
+	}
+	if got := sanitizeCSSColor("rgb(0, 0, 0)"); got != "rgb(0, 0, 0)" {
+		t.Errorf("sanitizeCSSColor valid rgb = %q", got)
+	}
+	if got := sanitizeCSSColor(`red";</style>`); got != "black" {
+		t.Errorf("sanitizeCSSColor injection = %q, want black", got)
+	}
+	if got := jsStringLiteral(`/opt/media/"quoted"\dir`); got != `"/opt/media/\"quoted\"\\dir"` {
+		t.Errorf("jsStringLiteral = %s", got)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,248 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin: func(r *http.Request) bool {
+		return isLocalOverlayOrigin(r.Header.Get("Origin"))
+	},
+}
+
+// isLocalOverlayOrigin allows the local Chromium overlay (file:// sends empty
+// or "null" Origin; local HTTP overlay server sends 127.0.0.1/localhost/[::1]).
+func isLocalOverlayOrigin(origin string) bool {
+	if origin == "" || origin == "null" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// sanitizeCSSColor ensures bgColor cannot break out of CSS declarations.
+func sanitizeCSSColor(c string) string {
+	c = strings.TrimSpace(c)
+	if c == "" {
+		return "black"
+	}
+	for _, r := range c {
+		valid := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '#' || r == '(' || r == ')' || r == ',' ||
+			r == '.' || r == '%' || r == ' ' || r == '-'
+		if !valid {
+			return "black"
+		}
+	}
+	return c
+}
+
+// jsStringLiteral encodes s as a safe JavaScript string literal.
+func jsStringLiteral(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	return string(b)
+}
+
+// buildWebRTCHTML constructs the embedded WHEP WebRTC bridge page with safe
+// peerConnection cleanup, ICE failure recovery, and encoded stream paths.
+func buildWebRTCHTML(bgColor string) string {
+	safeBg := sanitizeCSSColor(bgColor)
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>WebRTC Bridge</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body, html { 
+            width: 100vw; 
+            height: 100vh; 
+            overflow: hidden; 
+            background: %s;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        video { 
+            width: 100%%; 
+            height: 100%%; 
+            object-fit: contain;
+            border: none; 
+            outline: none; 
+        }
+    </style>
+</head>
+<body>
+    <video id="live-stream" autoplay playsinline></video>
+
+    <script>
+        const videoElement = document.getElementById('live-stream');
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const streamName = urlParams.get('stream') || 'default_stream';
+        const streamUser = urlParams.get('user') || 'visionbridge';
+        const streamPass = urlParams.get('pass') || 'visionbridge';
+
+        function applyVolume(v) {
+            var vol = parseFloat(v);
+            if (isNaN(vol)) return;
+            videoElement.muted = (vol === 0);
+            videoElement.volume = Math.min(Math.max(vol / 100.0, 0), 1);
+        }
+        var initialVolume = urlParams.get('vlx_volume');
+        if (initialVolume !== null) applyVolume(initialVolume);
+
+        window.addEventListener('message', function(event) {
+            if (event.data && event.data.type === 'vlx-set-volume') {
+                applyVolume(event.data.volume);
+            }
+        });
+
+        const safeStreamPath = streamName
+            .split('/')
+            .filter(function(seg) { return seg && seg !== '.' && seg !== '..'; })
+            .map(encodeURIComponent)
+            .join('/') || 'default_stream';
+        const whepUrl = 'http://127.0.0.1:8889/' + safeStreamPath + '/whep';
+
+        let activePC = null;
+        let retryTimer = null;
+        let disconnectTimer = null;
+
+        function closeActivePC() {
+            if (disconnectTimer) {
+                clearTimeout(disconnectTimer);
+                disconnectTimer = null;
+            }
+            if (activePC) {
+                try {
+                    activePC.oniceconnectionstatechange = null;
+                    activePC.ontrack = null;
+                    activePC.close();
+                } catch (e) {}
+                activePC = null;
+            }
+        }
+
+        function scheduleRetry(delayMs) {
+            closeActivePC();
+            if (retryTimer) {
+                clearTimeout(retryTimer);
+            }
+            retryTimer = setTimeout(function() {
+                retryTimer = null;
+                initializeWebRTC();
+            }, delayMs || 2000);
+        }
+
+        async function initializeWebRTC() {
+            closeActivePC();
+            const peerConnection = new RTCPeerConnection();
+            activePC = peerConnection;
+
+            try {
+                peerConnection.addTransceiver('video', { direction: 'recvonly' });
+                peerConnection.addTransceiver('audio', { direction: 'recvonly' });
+
+                peerConnection.ontrack = (event) => {
+                    if (activePC !== peerConnection) return;
+                    if (event.streams && event.streams.length > 0) {
+                        videoElement.srcObject = event.streams[0];
+                    } else {
+                        let stream = videoElement.srcObject;
+                        if (!stream) {
+                            stream = new MediaStream();
+                        }
+                        stream.addTrack(event.track);
+                        videoElement.srcObject = stream;
+                    }
+                };
+
+                peerConnection.oniceconnectionstatechange = () => {
+                    if (activePC !== peerConnection) return;
+                    const st = peerConnection.iceConnectionState;
+                    if (st === 'connected' || st === 'completed') {
+                        if (disconnectTimer) {
+                            clearTimeout(disconnectTimer);
+                            disconnectTimer = null;
+                        }
+                    } else if (st === 'failed' || st === 'closed') {
+                        console.warn('WebRTC ICE state:', st, '- reconnecting...');
+                        scheduleRetry(2000);
+                    } else if (st === 'disconnected') {
+                        if (!disconnectTimer) {
+                            disconnectTimer = setTimeout(() => {
+                                disconnectTimer = null;
+                                if (activePC === peerConnection &&
+                                    (peerConnection.iceConnectionState === 'disconnected' ||
+                                     peerConnection.iceConnectionState === 'failed' ||
+                                     peerConnection.iceConnectionState === 'closed')) {
+                                    console.warn('WebRTC ICE remained disconnected - reconnecting...');
+                                    scheduleRetry(2000);
+                                }
+                            }, 3000);
+                        }
+                    }
+                };
+
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+
+                await new Promise((resolve) => {
+                    if (peerConnection.iceGatheringState === 'complete') {
+                        resolve();
+                        return;
+                    }
+                    const timer = setTimeout(() => {
+                        peerConnection.removeEventListener('icegatheringstatechange', checkState);
+                        resolve();
+                    }, 3000);
+                    const checkState = () => {
+                        if (peerConnection.iceGatheringState === 'complete') {
+                            clearTimeout(timer);
+                            peerConnection.removeEventListener('icegatheringstatechange', checkState);
+                            resolve();
+                        }
+                    };
+                    peerConnection.addEventListener('icegatheringstatechange', checkState);
+                });
+
+                const response = await fetch(whepUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/sdp',
+                        'Authorization': 'Basic ' + btoa(streamUser + ':' + streamPass)
+                    },
+                    body: peerConnection.localDescription.sdp
+                });
+
+                if (!response.ok) {
+                    console.error('Failed to connect to MediaMTX WebRTC API:', response.status);
+                    scheduleRetry(2000);
+                    return;
+                }
+
+                const answerSdp = await response.text();
+                if (activePC !== peerConnection) return;
+                await peerConnection.setRemoteDescription(
+                    new RTCSessionDescription({ type: 'answer', sdp: answerSdp })
+                );
+            } catch (err) {
+                console.error('WebRTC initialization failed:', err);
+                scheduleRetry(2000);
+            }
+        }
+
+        window.addEventListener('beforeunload', closeActivePC);
+        initializeWebRTC();
+    </script>
+</body>
+</html>`, safeBg)
 }
 
 type tailBuffer struct {
@@ -159,8 +401,9 @@ func (pm *ProcessManager) startOverlayServer(cfg *models.Config) {
 	})
 
 	srv := &http.Server{
-		Addr:    fmt.Sprintf("127.0.0.1:%d", port),
-		Handler: mux,
+		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	pm.mu.Lock()
@@ -366,126 +609,9 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
 
 			pm.startEnvironment(resWidth, resHeight)
 
-webrtcHtmlContent := fmt.Sprintf(`<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>WebRTC Bridge</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body, html { 
-            width: 100vw; 
-            height: 100vh; 
-            overflow: hidden; 
-            background: %s; /* Iniettiamo il bgColor (es. "black") */
-            display: flex;
-            justify-content: center;
-            align-items: center;
-        }
-        video { 
-            width: 100%%; 
-            height: 100%%; 
-            object-fit: contain; /* Rispetta le proporzioni originali */
-            border: none; 
-            outline: none; 
-        }
-    </style>
-</head>
-<body>
-    <video id="live-stream" autoplay playsinline></video>
-
-    <script>
-        const videoElement = document.getElementById('live-stream');
-
-        const urlParams = new URLSearchParams(window.location.search);
-        const streamName = urlParams.get('stream') || 'default_stream';
-        const streamUser = urlParams.get('user') || 'visionbridge';
-        const streamPass = urlParams.get('pass') || 'visionbridge';
-
-        // Volume forwarded from a VisionBridge z-layer (see manager.go createMediaElement).
-        function applyVolume(v) {
-            var vol = parseFloat(v);
-            if (isNaN(vol)) return;
-            videoElement.muted = (vol === 0);
-            videoElement.volume = Math.min(Math.max(vol / 100.0, 0), 1);
-        }
-        var initialVolume = urlParams.get('vlx_volume');
-        if (initialVolume !== null) applyVolume(initialVolume);
-
-        window.addEventListener('message', function(event) {
-            if (event.data && event.data.type === 'vlx-set-volume') {
-                applyVolume(event.data.volume);
-            }
-        });
-
-		const whepUrl = 'http://127.0.0.1:8889/' + streamName + '/whep';
-
-	async function initializeWebRTC() {
-			const peerConnection = new RTCPeerConnection();
-
-			peerConnection.addTransceiver('video', { direction: 'recvonly' });
-			peerConnection.addTransceiver('audio', { direction: 'recvonly' });
-
-			// FIX 1: Gestione flessibile delle tracce, previene il crash se event.streams[0] non esiste
-			peerConnection.ontrack = (event) => {
-				if (event.streams && event.streams.length > 0) {
-					videoElement.srcObject = event.streams[0];
-				} else {
-					let stream = videoElement.srcObject;
-					if (!stream) {
-						stream = new MediaStream();
-					}
-					stream.addTrack(event.track);
-					videoElement.srcObject = stream; 
-				}
-			};
-
-			const offer = await peerConnection.createOffer();
-			await peerConnection.setLocalDescription(offer);
-
-			// FIX 2: Mette in pausa l'esecuzione finché il browser non ha raccolto tutti i candidati ICE locali
-			await new Promise((resolve) => {
-				if (peerConnection.iceGatheringState === 'complete') {
-					resolve();
-				} else {
-					const checkState = () => {
-						if (peerConnection.iceGatheringState === 'complete') {
-							peerConnection.removeEventListener('icegatheringstatechange', checkState);
-							resolve();
-						}
-					};
-					peerConnection.addEventListener('icegatheringstatechange', checkState);
-				}
-			});
-
-			const response = await fetch(whepUrl, {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/sdp',
-					'Authorization': 'Basic ' + btoa(streamUser + ":" + streamPass)
-				},
-				// Invia a MediaMTX l'SDP FINALE arricchito con gli indirizzi ICE validi
-				body: peerConnection.localDescription.sdp
-			});
-
-			if (!response.ok) {
-				console.error("Failed to connect to MediaMTX WebRTC API");
-				setTimeout(initializeWebRTC, 2000);
-				return;
-			}
-
-			const answerSdp = await response.text();
-			await peerConnection.setRemoteDescription(
-				new RTCSessionDescription({ type: 'answer', sdp: answerSdp })
-			);
-		}
-
-
-        initializeWebRTC().catch(console.error);
-    </script>
-</body>
-</html>`, bgColor)
-if err := os.MkdirAll(mediaBasePath, 0755); err == nil {
+			bgColor = sanitizeCSSColor(bgColor)
+			webrtcHtmlContent := buildWebRTCHTML(bgColor)
+			if err := os.MkdirAll(mediaBasePath, 0755); err == nil {
 				webrtcFilePath := filepath.Join(mediaBasePath, "webrtc.html")
 				os.WriteFile(webrtcFilePath, []byte(webrtcHtmlContent), 0644)
 			}
@@ -507,7 +633,7 @@ if err := os.MkdirAll(mediaBasePath, 0755); err == nil {
   <script>
     var carousels = {};
     var serverPort = ` + strconv.Itoa(overlayPort) + `;
-    var mediaBasePath = "` + mediaBasePath + `";
+    var mediaBasePath = ` + jsStringLiteral(mediaBasePath) + `;
     var carouselShuffle = ` + carouselShuffleJS + `;
 
     // Encode each path segment individually so special characters (#, ?, &,
@@ -761,7 +887,7 @@ if err := os.MkdirAll(mediaBasePath, 0755); err == nil {
 </html>`
 
 			htmlPath := "/opt/VLX_VisionBridge/var/overlay.html"
-			if err := os.MkdirAll("/opt/VLX_VisionBridge/var", 0755); err == nil {
+			if err := os.MkdirAll("/opt/VLX_VisionBridge/var", 0750); err == nil {
 				if writeErr := os.WriteFile(htmlPath, []byte(htmlContent), 0644); writeErr != nil {
 					log.Printf("Failed to generate overlay HTML artifact: %v", writeErr)
 				}
@@ -832,7 +958,7 @@ func (pm *ProcessManager) monitorChromium(cmd *exec.Cmd) {
 	err := cmd.Wait()
 
 	pm.mu.Lock()
-	if !pm.isRunning || pm.ctx.Err() != nil {
+	if !pm.isRunning || pm.ctx == nil || pm.ctx.Err() != nil {
 		pm.mu.Unlock()
 		return
 	}
@@ -842,11 +968,31 @@ func (pm *ProcessManager) monitorChromium(cmd *exec.Cmd) {
 		return
 	}
 	delete(pm.overlayCmds, 99)
+	ctx := pm.ctx
 	pm.mu.Unlock()
 
-	log.Printf("Chromium browser process exited unexpectedly: %v", err)
+	log.Printf("Chromium browser process exited unexpectedly: %v. Scheduling restart in 2s...", err)
 	if pm.db != nil {
 		_ = db.LogStreamEvent(pm.db, "crash", fmt.Sprintf("Chromium browser crashed: %v", err))
+	}
+
+	timer := time.NewTimer(2 * time.Second)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return
+	case <-timer.C:
+	}
+
+	pm.mu.Lock()
+	shouldRestart := pm.isRunning && pm.ctx != nil && pm.ctx.Err() == nil &&
+		pm.config != nil && pm.config.Input.ChromiumSource.Active
+	cfg := pm.config
+	pm.mu.Unlock()
+
+	if shouldRestart {
+		log.Println("Auto-restarting Chromium overlay browser after crash...")
+		pm.manageOverlays(cfg)
 	}
 }
 
@@ -967,14 +1113,26 @@ func (pm *ProcessManager) monitor() {
 
 	for {
 		pm.mu.Lock()
+		isRunning := pm.isRunning
+		ctx := pm.ctx
 		isActive := true
 		if pm.config != nil {
 			isActive = pm.config.Output.Active
 		}
 		pm.mu.Unlock()
 
+		if !isRunning || ctx == nil || ctx.Err() != nil {
+			return
+		}
+
 		if !isActive {
-			time.Sleep(500 * time.Millisecond)
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
 
