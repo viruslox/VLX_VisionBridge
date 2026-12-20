@@ -187,13 +187,25 @@
     return `${w}×${h} @ ${x},${y}`;
   }
 
-  async function onVolume(layer, value) {
+  let volEdit = $state({});
+
+  function onVolumeInput(layer, value) {
+    const vol = Number(value);
+    volEdit = { ...volEdit, [layer.index]: vol };
+    layer.volume = vol;
+  }
+
+  async function onVolumeCommit(layer, value) {
     const vol = Number(value);
     layer.volume = vol;
     try {
       await setVolume(layer.index, vol);
     } catch (e) {
       error = e.message || String(e);
+    } finally {
+      const next = { ...volEdit };
+      delete next[layer.index];
+      volEdit = next;
     }
   }
 
@@ -311,10 +323,11 @@
                 type="range"
                 min="0"
                 max="100"
-                value={layer.volume}
-                oninput={(e) => onVolume(layer, e.target.value)}
+                value={volEdit[layer.index] ?? layer.volume}
+                oninput={(e) => onVolumeInput(layer, e.target.value)}
+                onchange={(e) => onVolumeCommit(layer, e.target.value)}
               />
-              <span class="volval">{layer.volume}</span>
+              <span class="volval">{volEdit[layer.index] ?? layer.volume}</span>
             </div>
             {#if openGeomLayer === layer.index}
               <div class="geom-editor">

@@ -3,6 +3,7 @@ package install
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -256,12 +257,16 @@ func RunDoctor(opts DeployOptions, serviceUser string, isUpdate bool) []Finding 
 		if raw, rErr := os.ReadFile(frontendSettings); rErr == nil {
 			for _, line := range strings.Split(string(raw), "\n") {
 				t := strings.TrimSpace(line)
-				if strings.HasPrefix(t, "bind_address=") && (strings.HasSuffix(t, "=0.0.0.0") || strings.HasSuffix(t, "=::")) {
-					findings = append(findings, Finding{
-						Severity: SeverityWarn,
-						Area:     "security",
-						Message:  "frontend.settings binds to 0.0.0.0/:: (recommended: 127.0.0.1)",
-					})
+				if idx := strings.IndexByte(t, '='); idx > 0 && !strings.HasPrefix(t, "#") {
+					k := strings.TrimSpace(t[:idx])
+					v := strings.Trim(strings.TrimSpace(t[idx+1:]), "\"'")
+					if k == "bind_address" && (v == "0.0.0.0" || v == "::") {
+						findings = append(findings, Finding{
+							Severity: SeverityWarn,
+							Area:     "security",
+							Message:  "frontend.settings binds to 0.0.0.0/:: (recommended: 127.0.0.1)",
+						})
+					}
 				}
 			}
 		}
@@ -424,10 +429,15 @@ func startAndVerifyServices(units []string, healthURL string) error {
 	}
 	if healthURL != "" && len(failed) == 0 {
 		client := &http.Client{Timeout: 3 * time.Second}
-		if resp, err := client.Get(healthURL); err == nil {
+		resp, err := client.Get(healthURL)
+		if err != nil {
+			fmt.Printf("  [WARN] Health probe %s failed: %v\n", healthURL, err)
+		} else {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				fmt.Printf("  [OK] Health probe %s -> 200 OK\n", healthURL)
+			} else {
+				fmt.Printf("  [WARN] Health probe %s returned HTTP %d\n", healthURL, resp.StatusCode)
 			}
 		}
 	}
@@ -444,7 +454,7 @@ func RunDeploy(opts DeployOptions) error {
 	fmt.Println("====================================================")
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run ./deploy)")
+		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run /path/to/VLX_VisionBridge/deploy)")
 	}
 
 	isUpdate, existingUser := DetectInstallMode(opts.BaseDir, opts.SystemdDir)
@@ -569,7 +579,10 @@ func RunDeploy(opts DeployOptions) error {
 
 	fmt.Println("\n--- Post-Deploy Verification ---")
 	postFindings := RunDoctor(opts, selectedUser, true)
-	printFindings(postFindings)
+	postErrors, _ := printFindings(postFindings)
+	if postErrors > 0 {
+		return fmt.Errorf("post-deploy verification found %d error(s)", postErrors)
+	}
 
 	if opts.NoStart {
 		fmt.Println("\nSkipping service start (--no-start).")
@@ -603,12 +616,14 @@ func RunDeploy(opts DeployOptions) error {
 			bind := cfg.ControlAPI.BindAddr
 			if bind == "" || bind == "0.0.0.0" {
 				bind = "127.0.0.1"
+			} else if bind == "::" {
+				bind = "::1"
 			}
 			port := cfg.ControlAPI.Port
 			if port == "" {
 				port = "8770"
 			}
-			healthURL = fmt.Sprintf("http://%s:%s/health", bind, port)
+			healthURL = fmt.Sprintf("http://%s/health", net.JoinHostPort(bind, port))
 		}
 		if err := startAndVerifyServices(toStart, healthURL); err != nil {
 			return err

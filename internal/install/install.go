@@ -143,9 +143,8 @@ func mergeKeyValueContent(templateStr, targetStr string) string {
 	userLinesByKey := make(map[string]string)
 	for _, l := range targetLines {
 		if key, ok := extractKeyValKey(l); ok {
-			if _, exists := userLinesByKey[key]; !exists {
-				userLinesByKey[key] = l
-			}
+			// Last occurrence wins, matching cmd/frontend/config.go runtime parser
+			userLinesByKey[key] = l
 		}
 	}
 
@@ -460,7 +459,8 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 					if dbMapping.Kind == yaml.MappingNode {
 						for j := 0; j < len(dbMapping.Content); j += 2 {
 							if dbMapping.Content[j].Value == "dsn" {
-								dbMapping.Content[j+1].Value = "/opt/VLX_VisionBridge/var/visionbridge.db"
+								dbMapping.Content[j+1].Tag = ""
+								dbMapping.Content[j+1].Value = filepath.Join(varDir, "visionbridge.db")
 								break
 							}
 						}
@@ -469,9 +469,14 @@ func setupUserAndSettings(installBase, etcDir, varDir, selectedUser string, grou
 				if !groupWasSet && mapping.Content[i].Value == "connector" {
 					connectorMapping := mapping.Content[i+1]
 					if connectorMapping.Kind == yaml.MappingNode {
+						targetGroup := selectedUser
+						if exec.Command("getent", "group", "frameflow").Run() == nil {
+							targetGroup = "frameflow"
+						}
 						for j := 0; j < len(connectorMapping.Content); j += 2 {
 							if connectorMapping.Content[j].Value == "group" {
-								connectorMapping.Content[j+1].Value = selectedUser
+								connectorMapping.Content[j+1].Tag = ""
+								connectorMapping.Content[j+1].Value = targetGroup
 								break
 							}
 						}
@@ -532,15 +537,28 @@ func disableAudioLingering(users []string, selectedUser string) {
 	// CRITICAL AUDIO CONSTRAINT: Do NOT remove disable-linger across all system users.
 	// Any user with systemd lingering enabled can spawn background user audio daemons
 	// that conflict with and destabilize VisionBridge's isolated PulseAudio loopback.
-	for _, u := range users {
+	seen := make(map[string]bool)
+	disableOne := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
 		_ = exec.Command("loginctl", "disable-linger", u).Run()
 	}
-	if selectedUser != "visionbridge" {
-		_ = exec.Command("loginctl", "disable-linger", "visionbridge").Run()
+	// Disable every user currently listed in /var/lib/systemd/linger (regardless of UID/shell)
+	if entries, err := os.ReadDir("/var/lib/systemd/linger"); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				disableOne(e.Name())
+			}
+		}
 	}
-	if selectedUser != "" {
-		_ = exec.Command("loginctl", "disable-linger", selectedUser).Run()
+	for _, u := range users {
+		disableOne(u)
 	}
+	disableOne("visionbridge")
+	disableOne(selectedUser)
 }
 
 // GenerateBackendSystemdUnit renders the hardened systemd unit for VLX_VisionBridge.
@@ -559,6 +577,7 @@ User=%s
 Group=%s
 WorkingDirectory=%s
 Environment="DISPLAY=:99"
+Environment="CONFIG_PATH=%s/etc/visionbridge.settings"
 ExecStart=%s/bin/VLX_VisionBridge
 Restart=always
 RestartSec=3
@@ -576,7 +595,7 @@ LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
-`, selectedUser, selectedUser, installBase, installBase)
+`, selectedUser, selectedUser, installBase, installBase, installBase)
 }
 
 // GenerateFrontendSystemdUnit renders the hardened systemd unit for VLX_VisionBridge_frontend.
@@ -704,10 +723,22 @@ func SyncSystemdUnitFile(unitPath, content string) (string, bool, error) {
 // resolveMediaMTXEgressUnitParams resolves the exact service user and config path
 // used for visionbridge-mediamtx.service so RunDoctor and generateSystemdService always agree.
 func resolveMediaMTXEgressUnitParams(selectedUser, installBase string) (egressUser, egressCfg string) {
-	egressCfg = filepath.Join(installBase, "etc", "mediamtx_visionbridge.settings")
-	if _, cfgErr := os.Stat(egressCfg); cfgErr != nil {
-		egressCfg = "/opt/mediamtx/mediamtx_visionbridge.settings"
+	sharedCfg := "/opt/mediamtx/mediamtx_visionbridge.settings"
+	localCfg := filepath.Join(installBase, "etc", "mediamtx_visionbridge.settings")
+	if _, err := os.Stat(sharedCfg); err == nil {
+		egressCfg = sharedCfg
+		egressUser = selectedUser
+		if exec.Command("id", "-u", "frameflow").Run() == nil {
+			egressUser = "frameflow"
+		}
+		return egressUser, egressCfg
 	}
+	if _, err := os.Stat(localCfg); err == nil {
+		// localCfg lives inside installBase/etc (0750 selectedUser:selectedUser),
+		// so run as selectedUser to guarantee read permissions.
+		return selectedUser, localCfg
+	}
+	egressCfg = sharedCfg
 	egressUser = selectedUser
 	if exec.Command("id", "-u", "frameflow").Run() == nil {
 		egressUser = "frameflow"

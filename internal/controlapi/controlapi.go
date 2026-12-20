@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -70,7 +71,7 @@ func New(pm *engine.ProcessManager, dbConn *sql.DB, bindAddr, port, user, pass s
 	mux.HandleFunc("/api/templates/delete", s.auth(s.handleTemplateDelete))
 
 	s.httpSrv = &http.Server{
-		Addr:              bindAddr + ":" + port,
+		Addr:              net.JoinHostPort(bindAddr, port),
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -321,7 +322,7 @@ func (s *Server) handleLayer(w http.ResponseWriter, r *http.Request) {
 	s.pm.Dispatch(engine.ControlCommand{
 		Action:  "set_input_state",
 		Target:  fmt.Sprintf("overlay@layer%d", req.Index),
-		Payload: engine.ControlPayload{Enabled: req.Enabled, Text: text},
+		Payload: engine.ControlPayload{Enabled: req.Enabled, Text: text, SetPath: req.Path != nil},
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

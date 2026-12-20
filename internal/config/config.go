@@ -49,6 +49,8 @@ func DiffConfigs(oldConfig, newConfig *models.Config) DiffResult {
 
 	if oldConfig.Input.Resolution != newConfig.Input.Resolution ||
 		oldConfig.Input.Framerate != newConfig.Input.Framerate ||
+		oldConfig.Input.CarouselDelay != newConfig.Input.CarouselDelay ||
+		oldConfig.Input.CarouselShuffle != newConfig.Input.CarouselShuffle ||
 		oldConfig.Input.ChromiumSource.Active != newConfig.Input.ChromiumSource.Active ||
 		oldConfig.Input.OverlayServerActive != newConfig.Input.OverlayServerActive ||
 		oldConfig.Input.OverlayServerPort != newConfig.Input.OverlayServerPort ||

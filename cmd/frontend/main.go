@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -23,7 +24,7 @@ func main() {
 	}
 	cfg := loadFrontendConfig(cfgPath)
 
-	backend := "http://" + cfg.BackendAddr + ":" + cfg.BackendPort
+	backend := "http://" + net.JoinHostPort(cfg.BackendAddr, cfg.BackendPort)
 	target, err := url.Parse(backend)
 	if err != nil {
 		log.Fatalf("invalid backend URL %q: %v", backend, err)
@@ -41,6 +42,8 @@ func main() {
 		r.Host = target.Host
 		if backendAuth != "" {
 			r.Header.Set("Authorization", backendAuth)
+		} else {
+			r.Header.Del("Authorization")
 		}
 	}
 
@@ -54,7 +57,7 @@ func main() {
 
 	handler := withGUIAuth(cfg.GUIUser, cfg.GUIPass, mux)
 
-	bind := cfg.BindAddr + ":" + cfg.BindPort
+	bind := net.JoinHostPort(cfg.BindAddr, cfg.BindPort)
 	log.Printf("VLX_VisionBridge frontend listening on %s -> backend %s", bind, backend)
 	srv := &http.Server{
 		Addr:              bind,

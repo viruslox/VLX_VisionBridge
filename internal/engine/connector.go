@@ -35,6 +35,7 @@ func resolveConfigPath() string {
 type ControlPayload struct {
 	Enabled bool   `json:"enabled"`
 	Text    string `json:"text"`
+	SetPath bool   `json:"set_path,omitempty"`
 }
 
 type ControlCommand struct {
@@ -46,18 +47,22 @@ type ControlCommand struct {
 }
 
 func (pm *ProcessManager) StartConnectorListener() {
-	if pm.config != nil && !pm.config.Connector.IPCControlIn {
+	pm.mu.Lock()
+	cfg := pm.config
+	pm.mu.Unlock()
+
+	if cfg != nil && !cfg.Connector.IPCControlIn {
 		log.Println("IPC Control Inbound directive is disabled in configuration. Bypassing connector listener.")
 		return
 	}
 
 	sockPath := "/opt/sockets/vlx_control.sock"
 	groupName := "frameflow"
-	if pm.config != nil && pm.config.Connector.ControlSocket != "" {
-		sockPath = pm.config.Connector.ControlSocket
+	if cfg != nil && cfg.Connector.ControlSocket != "" {
+		sockPath = cfg.Connector.ControlSocket
 	}
-	if pm.config != nil && pm.config.Connector.Group != "" {
-		groupName = pm.config.Connector.Group
+	if cfg != nil && cfg.Connector.Group != "" {
+		groupName = cfg.Connector.Group
 	}
 
 	// Purge stale socket descriptors to prevent binding collisions
@@ -167,6 +172,7 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 		// Hard termination of GStreamer process to immediately halt stream broadcast
 		if !cmd.Payload.Enabled && pm.cmd != nil && pm.cmd.Process != nil {
 			log.Println("Executing SIGKILL on active GStreamer process to terminate stream transmission...")
+			pm.intentionalStop = true
 			_ = pm.cmd.Process.Kill()
 		}
 		if pm.cond != nil {
@@ -197,17 +203,36 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 				}
 				activeKey := fmt.Sprintf("%s_active", zLayer)
 				pathKey := fmt.Sprintf("%s_path", zLayer)
+				activeVal := "false"
+				if cmd.Payload.Enabled {
+					activeVal = "true"
+				}
+				shouldSetPath := cmd.Payload.SetPath || cmd.Payload.Text != ""
+				foundActive := false
+				foundPath := false
 				for k := 0; k+1 < len(chromMap.Content); k += 2 {
 					if chromMap.Content[k].Value == activeKey {
-						if cmd.Payload.Enabled {
-							chromMap.Content[k+1].Value = "true"
-						} else {
-							chromMap.Content[k+1].Value = "false"
-						}
+						chromMap.Content[k+1].Tag = ""
+						chromMap.Content[k+1].Value = activeVal
+						foundActive = true
 					}
-					if cmd.Payload.Text != "" && chromMap.Content[k].Value == pathKey {
+					if shouldSetPath && chromMap.Content[k].Value == pathKey {
+						chromMap.Content[k+1].Tag = ""
 						chromMap.Content[k+1].Value = cmd.Payload.Text
+						foundPath = true
 					}
+				}
+				if !foundActive {
+					chromMap.Content = append(chromMap.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Value: activeKey},
+						&yaml.Node{Kind: yaml.ScalarNode, Value: activeVal},
+					)
+				}
+				if shouldSetPath && !foundPath {
+					chromMap.Content = append(chromMap.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Value: pathKey},
+						&yaml.Node{Kind: yaml.ScalarNode, Value: cmd.Payload.Text},
+					)
 				}
 				return nil
 			})
@@ -314,24 +339,33 @@ func (pm *ProcessManager) applyLayoutTemplate(templateName string) error {
 	configPath := resolveConfigPath()
 
 	// 1. Try to load from the Database first (exact name, or without .yaml/.yml extension)
-	dbYaml, err := db.GetTemplate(pm.db, name)
-	if err != nil {
-		trimmed := strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
-		if trimmed != name && trimmed != "" {
-			dbYaml, err = db.GetTemplate(pm.db, trimmed)
+	var dbYaml string
+	var err error
+	if pm.db != nil {
+		dbYaml, err = db.GetTemplate(pm.db, name)
+		if err != nil {
+			trimmed := strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
+			if trimmed != name && trimmed != "" {
+				dbYaml, err = db.GetTemplate(pm.db, trimmed)
+			}
 		}
+	} else {
+		err = fmt.Errorf("database not configured")
 	}
 	if err == nil {
 		templateData = []byte(dbYaml)
 	} else {
-		// 2. Fallback to file system if not found in DB (exact name, or with .yaml extension)
+		// 2. Fallback to file system if not found in DB (exact name, .yaml, or .yml)
 		configDir := filepath.Dir(configPath)
 		templatePath := filepath.Join(configDir, name)
 		templateData, err = os.ReadFile(templatePath)
 		if err != nil && !strings.HasSuffix(strings.ToLower(name), ".yaml") && !strings.HasSuffix(strings.ToLower(name), ".yml") {
-			if altData, altErr := os.ReadFile(filepath.Join(configDir, name+".yaml")); altErr == nil {
-				templateData = altData
-				err = nil
+			for _, ext := range []string{".yaml", ".yml"} {
+				if altData, altErr := os.ReadFile(filepath.Join(configDir, name+ext)); altErr == nil {
+					templateData = altData
+					err = nil
+					break
+				}
 			}
 		}
 		if err != nil {

@@ -154,13 +154,13 @@ SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Se
 - `configs` — `visionbridge.settings.template` embedded via `configs/assets.go` for self-contained installs.
 - `internal/config` — YAML parsing, config watching, and diffing.
 - `internal/db` — SQLite connection pool (`github.com/mattn/go-sqlite3`) + logging.
-- `internal/engine` — GStreamer pipeline generator and process manager, decoupled into `source` (input parsing / path sanitisation), `mixer` (pipeline construction), and `streamer` (multi-destination output). The connector listener lives here (`internal/engine/connector.go`).
+- `internal/engine` — GStreamer pipeline generator (`pipeline.go`), ProcessManager (`manager.go`), MediaMTX egress REST controller (`egress.go`), template materializer (`templates.go`), and Unix IPC connector listener (`connector.go`).
 - `internal/controlapi` — always-on management REST.
 - `internal/ui` — embedded Svelte SPA served by the frontend binary.
 
 ## Configuration & hot-reloading
 
-The service is fully configured via `visionbridge.settings` (default `/opt/VLX_VisionBridge/etc/visionbridge.settings`; overridable by `CONFIG_PATH` or a positional argument). A `Config Watcher` (`fsnotify`) monitors the file, and a diffing step selects the action:
+The service is fully configured via `visionbridge.settings` (default `/opt/VLX_VisionBridge/etc/visionbridge.settings`; overridable via the `CONFIG_PATH` environment variable). A `Config Watcher` (`fsnotify`) monitors the file, and a diffing step selects the action:
 
 - **RequiresFilterUpdate** — Z-layer property changes (`z0..z12` `active`, `path`, `x`, `y`, `width`, `height`, `volume`, and `input.bg_color`) follow the SSOT pattern (YAML write → watcher → WebSocket broadcast) for zero-CPU DOM manipulation without restarting GStreamer.
 - **RequiresRestart** — structural changes (`output.resolution`, `output.fps`, `output.video_bitrate`, `output.audio_bitrate`, `output.video_preset`, `output.destinations`, `input.resolution`, `input.framerate`, `chromium_source.active`) terminate the active `gst-launch-1.0` process so the supervisor loop immediately respawns it with the new encoding parameters.
@@ -188,8 +188,8 @@ GStreamer captures the Xvfb canvas (`ximagesrc` + `pulsesrc`). The base canvas i
 A `ProcessManager` governs the GStreamer subprocess:
 
 - **Idle behaviour** — when output is deactivated (config or IPC), GStreamer stays fully dormant (0% CPU) until a `set_input_state` / `target=stream` / `enabled=true` command wakes it.
-- **Health monitor** — tracks CPU/RAM and stream stability, logging metrics to SQLite.
-- **Error diagnostics** — a 4096-byte `tailBuffer` of stderr classifies failures as `[input]`, `[mixer]`, or `[output]`.
+- **Health monitor** — exposes live host CPU/RAM telemetry via the Control API (`/api/status`).
+- **Error diagnostics** — a 4096-byte `tailBuffer` of stderr identifies failing output destinations (`[output]`) and pipeline syntax/element errors.
 - **RetryTracker** — backoff (5 quick, 2 slow, then dynamic disablement) to isolate failing sources.
 - Process reaping and signal listeners prevent zombies after graceful or ungraceful shutdown.
 
@@ -204,8 +204,7 @@ The `ControlAPI` is always-on and independent of the hot-swappable engine: Basic
 ## Security
 
 - Non-root execution is enforced (except during installation).
-- `SanitizeInputPath` prevents argument injection (paths starting with `-` are prefixed with `./`).
-- Strict integer typing for overlay properties (Width, Height, X, Y) prevents filter injection.
+- Strict integer typing for overlay properties (`width`, `height`, `x`, `y`, `volume`) and CSS/JS escaping prevent filter/DOM injection.
 
 ---
 

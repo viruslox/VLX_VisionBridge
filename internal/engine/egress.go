@@ -193,15 +193,26 @@ func (pm *ProcessManager) UpdateEgress(newCfg *models.Config) {
 	}
 	pm.mu.Lock()
 	var oldTargets map[string]models.EgressTarget
+	var oldAPIURL string
 	if pm.config != nil {
 		oldTargets = pm.config.Egress.Targets
+		oldAPIURL = pm.config.Egress.MediaMTXAPIURL
 		pm.config.Egress = newCfg.Egress
 	}
 	apiURL := newCfg.Egress.MediaMTXAPIURL
+	apiChanged := oldAPIURL != apiURL
 	changed := make(map[string]models.EgressTarget)
 	for name, t := range newCfg.Egress.Targets {
-		if prev, ok := oldTargets[name]; !ok || prev != t {
+		if prev, ok := oldTargets[name]; apiChanged || !ok || prev != t {
 			changed[name] = t
+		}
+	}
+	// Any target removed from visionbridge.settings must be patched offline in MediaMTX.
+	for name, prev := range oldTargets {
+		if _, stillPresent := newCfg.Egress.Targets[name]; !stillPresent && prev.Enabled {
+			offline := prev
+			offline.Enabled = false
+			changed[name] = offline
 		}
 	}
 	parentCtx := pm.ctx

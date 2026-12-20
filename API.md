@@ -123,10 +123,10 @@ The always-on Control API (used by `VLX_VisionBridge_frontend`) exposes the foll
 | `GET /api/media` | List files and directories inside `input.media_folder_path` for quick UI autocomplete. |
 | `GET /api/templates` | List layout templates from both SQLite and `.yaml` files in the config folder. |
 | `POST /api/templates/save` | Snapshot current Z-layers to SQLite. |
-| `POST /api/templates/save-file` | Snapshot current Z-layers to `<name>.yaml` on disk. |
+| `POST /api/templates/save-file` | Export an existing SQLite template to `<name>.yaml` in the config folder. |
 | `POST /api/templates/apply` | Apply a template from SQLite or disk `.yaml`. |
 | `POST /api/templates/import-file` | Import a disk-only `.yaml` template into the SQLite database. |
-| `POST /api/templates/delete` | Delete a template from SQLite and disk. |
+| `POST /api/templates/delete` | Delete a template from SQLite. |
 | `POST /api/shutdown` | Trigger graceful service shutdown (relaunched automatically in 3 s by systemd `Restart=always`). |
 
 ---

@@ -296,19 +296,30 @@ type RetryTracker struct {
 }
 
 type ProcessManager struct {
-	cmd           *exec.Cmd
-	config        *models.Config
-	db            *sql.DB
-	ctx           context.Context
-	cancel        context.CancelFunc
-	mu            sync.Mutex
-	cond          *sync.Cond
-	isRunning     bool
-	overlayCmds   map[int]*exec.Cmd
-	retries       map[string]*RetryTracker
-	wsClients     map[*websocket.Conn]bool
-	wsMutex       sync.Mutex
-	overlayServer *http.Server
+	cmd             *exec.Cmd
+	config          *models.Config
+	db              *sql.DB
+	ctx             context.Context
+	cancel          context.CancelFunc
+	mu              sync.Mutex
+	cond            *sync.Cond
+	isRunning       bool
+	intentionalStop bool
+	overlayCmds     map[int]*exec.Cmd
+	retries         map[string]*RetryTracker
+	wsClients       map[*websocket.Conn]bool
+	wsMutex         sync.Mutex
+	overlayServer   *http.Server
+}
+
+func overlayHTMLPath() string {
+	cfgPath := resolveConfigPath()
+	etcDir := filepath.Dir(cfgPath)
+	baseDir := filepath.Dir(etcDir)
+	if filepath.Base(etcDir) == "etc" && baseDir != "." && baseDir != "/" {
+		return filepath.Join(baseDir, "var", "overlay.html")
+	}
+	return "/opt/VLX_VisionBridge/var/overlay.html"
 }
 
 func NewProcessManager(dbConn *sql.DB) *ProcessManager {
@@ -325,11 +336,14 @@ func NewProcessManager(dbConn *sql.DB) *ProcessManager {
 // startOverlayServer initializes the dynamic HTTP/WebSocket server based on configuration parameters.
 func (pm *ProcessManager) startOverlayServer(cfg *models.Config) {
 	pm.mu.Lock()
-	if pm.overlayServer != nil {
-		_ = pm.overlayServer.Shutdown(context.Background())
-		pm.overlayServer = nil
-	}
+	oldSrv := pm.overlayServer
+	pm.overlayServer = nil
 	pm.mu.Unlock()
+	if oldSrv != nil {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = oldSrv.Shutdown(shutCtx)
+		shutCancel()
+	}
 
 	if !cfg.Input.OverlayServerActive {
 		log.Println("Overlay Web Server is disabled in configuration. Falling back to strict file:// protocols.")
@@ -351,7 +365,7 @@ func (pm *ProcessManager) startOverlayServer(cfg *models.Config) {
 	// 1. HOSTING HTML OVERLAY
 	mux.HandleFunc("/overlay", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		http.ServeFile(w, r, "/opt/VLX_VisionBridge/var/overlay.html")
+		http.ServeFile(w, r, overlayHTMLPath())
 	})
 
 	// 2. HOSTING SECURE MEDIA DIRECTORY
@@ -445,10 +459,10 @@ func (pm *ProcessManager) Stop() {
 		return
 	}
 	pm.isRunning = false
+	pm.intentionalStop = true
 
-	if pm.overlayServer != nil {
-		_ = pm.overlayServer.Shutdown(context.Background())
-	}
+	overlaySrv := pm.overlayServer
+	pm.overlayServer = nil
 
 	if pm.cmd != nil && pm.cmd.Process != nil {
 		log.Println("Signaling GStreamer pipeline to terminate gracefully...")
@@ -470,6 +484,17 @@ func (pm *ProcessManager) Stop() {
 	}
 
 	pm.mu.Unlock()
+
+	if overlaySrv != nil {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = overlaySrv.Shutdown(shutCtx)
+		shutCancel()
+	}
+
+	// Stop the isolated PulseAudio daemon started by startEnvironment (best effort).
+	paKill := exec.Command("pulseaudio", "--kill")
+	paKill.Env = append(os.Environ(), "PULSE_SERVER=unix:/tmp/pulse-visionbridge/native")
+	_ = paKill.Run()
 }
 
 func (pm *ProcessManager) ResolvePath(basePath string) []string {
@@ -535,6 +560,14 @@ func (pm *ProcessManager) startEnvironment(resWidth, resHeight string) {
 		} else {
 			log.Printf("Initialized Xvfb on display :99 (%sx%s)", resWidth, resHeight)
 			pm.overlayCmds[100] = xvfbCmd
+			go func(c *exec.Cmd) {
+				_ = c.Wait()
+				pm.mu.Lock()
+				if pm.overlayCmds[100] == c {
+					delete(pm.overlayCmds, 100)
+				}
+				pm.mu.Unlock()
+			}(xvfbCmd)
 			time.Sleep(1 * time.Second)
 		}
 	}
@@ -741,13 +774,20 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
         if (path.startsWith('http://') || path.startsWith('https://')) {
             el.src = path;
         } else {
-            if (path.startsWith(mediaBasePath)) {
-                var relativePath = path.substring(mediaBasePath.length);
+            var qIdx = path.indexOf('?');
+            var rawPath = qIdx === -1 ? path : path.substring(0, qIdx);
+            var querySuffix = qIdx === -1 ? '' : path.substring(qIdx);
+            var cleanBase = mediaBasePath.replace(/\/+$/, '');
+            if (rawPath === cleanBase || rawPath.startsWith(cleanBase + '/')) {
+                var relativePath = rawPath.substring(cleanBase.length);
                 if (relativePath.startsWith('/')) relativePath = relativePath.substring(1);
-                el.src = 'http://127.0.0.1:' + serverPort + '/media/' + encodePathSegments(relativePath);
+                el.src = 'http://127.0.0.1:' + serverPort + '/media/' + encodePathSegments(relativePath) + querySuffix;
+            } else if (!rawPath.startsWith('/')) {
+                // Relative paths (e.g. "webrtc.html?stream=cameraman_01") resolve under /media/
+                el.src = 'http://127.0.0.1:' + serverPort + '/media/' + encodePathSegments(rawPath) + querySuffix;
             } else {
-                // Fallback (absolute path: the leading '/' is preserved by encodePathSegments)
-                el.src = 'file://' + encodePathSegments(path);
+                // Fallback (absolute path outside mediaBasePath)
+                el.src = 'file://' + encodePathSegments(rawPath) + querySuffix;
             }
         }
 
@@ -774,7 +814,31 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
         return el;
     }
 
+    var activeLayerFiles = {};
+
+    function applyLayerVolume(layerId, volume) {
+        if (volume === undefined || volume === null) return;
+        var vol = parseFloat(volume);
+        if (isNaN(vol)) return;
+        if (carousels[layerId]) {
+            carousels[layerId].volume = vol;
+        }
+        var container = document.getElementById(layerId);
+        if (container && container.firstElementChild) {
+            var child = container.firstElementChild;
+            if (child.tagName === 'IFRAME') {
+                try {
+                    child.contentWindow.postMessage({ type: 'vlx-set-volume', volume: vol }, '*');
+                } catch (e) {}
+            } else {
+                child.volume = vol / 100.0;
+                child.muted = (vol === 0);
+            }
+        }
+    }
+
     function stopLayer(layerId) {
+        delete activeLayerFiles[layerId];
         var container = document.getElementById(layerId);
         if (!container) return;
         container.style.display = 'none';
@@ -789,6 +853,7 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
         stopLayer(layerId);
         var container = document.getElementById(layerId);
         if (!container || !files || files.length === 0) return;
+        activeLayerFiles[layerId] = JSON.stringify(files);
         container.style.display = 'block';
 
         if (files.length === 1) {
@@ -850,27 +915,24 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
                         if (container) {
                             container.style.cssText = l.style;
                         }
-                        if (l.active) playLayer(l.id, l.files, l.volume);
-                        else stopLayer(l.id);
+                        if (l.active) {
+                            var sig = JSON.stringify(l.files || []);
+                            if (activeLayerFiles[l.id] === sig && container && container.firstElementChild) {
+                                container.style.display = 'block';
+                                applyLayerVolume(l.id, l.volume);
+                            } else {
+                                playLayer(l.id, l.files, l.volume);
+                            }
+                        } else {
+                            stopLayer(l.id);
+                        }
                     });
                 } else if (msg.action === "play" && msg.files) {
                     playLayer(msg.layer, msg.files, msg.volume);
                 } else if (msg.action === "hide") {
                     stopLayer(msg.layer);
                 } else if (msg.action === "volume" && msg.volume !== undefined) {
-                    var container = document.getElementById(msg.layer);
-                    if (container && container.firstElementChild) {
-                        var child = container.firstElementChild;
-                        var vol = parseFloat(msg.volume);
-                        if (child.tagName === 'IFRAME') {
-                            try {
-                                child.contentWindow.postMessage({ type: 'vlx-set-volume', volume: vol }, '*');
-                            } catch (e) {}
-                        } else {
-                            child.volume = vol / 100.0;
-                            child.muted = (vol === 0);
-                        }
-                    }
+                    applyLayerVolume(msg.layer, msg.volume);
                 }
             } catch(e) {
                 console.error('WebSocket payload parsing error:', e);
@@ -886,8 +948,8 @@ func (pm *ProcessManager) manageOverlays(cfg *models.Config) {
 </body>
 </html>`
 
-			htmlPath := "/opt/VLX_VisionBridge/var/overlay.html"
-			if err := os.MkdirAll("/opt/VLX_VisionBridge/var", 0750); err == nil {
+			htmlPath := overlayHTMLPath()
+			if err := os.MkdirAll(filepath.Dir(htmlPath), 0750); err == nil {
 				if writeErr := os.WriteFile(htmlPath, []byte(htmlContent), 0644); writeErr != nil {
 					log.Printf("Failed to generate overlay HTML artifact: %v", writeErr)
 				}
@@ -1052,6 +1114,8 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 
 	restartServer := false
 	restartPipeline := false
+	restartChromium := false
+	restartXvfb := false
 	if pm.config == nil ||
 		pm.config.Input.OverlayServerActive != config.Input.OverlayServerActive ||
 		pm.config.Input.OverlayServerPort != config.Input.OverlayServerPort ||
@@ -1060,6 +1124,15 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 	}
 
 	if pm.config != nil && config != nil {
+		if pm.config.Input.Resolution != config.Input.Resolution {
+			restartXvfb = true
+			restartChromium = true
+		}
+		if pm.config.Input.CarouselDelay != config.Input.CarouselDelay ||
+			pm.config.Input.CarouselShuffle != config.Input.CarouselShuffle ||
+			pm.config.Input.ChromiumSource.Active != config.Input.ChromiumSource.Active {
+			restartChromium = true
+		}
 		if pm.config.Input.Resolution != config.Input.Resolution ||
 			pm.config.Input.Framerate != config.Input.Framerate ||
 			pm.config.Input.ChromiumSource.Active != config.Input.ChromiumSource.Active ||
@@ -1077,8 +1150,16 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 
 	pm.config = config
 
+	if restartXvfb {
+		if xvfb, exists := pm.overlayCmds[100]; exists && xvfb != nil && xvfb.Process != nil {
+			_ = xvfb.Process.Signal(syscall.SIGTERM)
+			delete(pm.overlayCmds, 100)
+		}
+	}
+
 	if restartPipeline && pm.cmd != nil && pm.cmd.Process != nil {
 		log.Println("Structural GStreamer parameters changed. Restarting active GStreamer process...")
+		pm.intentionalStop = true
 		_ = pm.cmd.Process.Signal(syscall.SIGTERM)
 	}
 
@@ -1090,6 +1171,8 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 	if restartServer {
 		log.Println("Core Overlay Server settings modified. Initiating warm restart of Control Server...")
 		pm.startOverlayServer(config)
+		pm.ReloadChromium()
+	} else if restartChromium {
 		pm.ReloadChromium()
 	} else {
 		syncMsg := pm.buildSyncMessage(config)
@@ -1107,6 +1190,17 @@ const (
 	monitorActionSleepExponential
 )
 
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (pm *ProcessManager) monitor() {
 	backoff := 1 * time.Second
 	var lastBuildErr string
@@ -1115,9 +1209,10 @@ func (pm *ProcessManager) monitor() {
 		pm.mu.Lock()
 		isRunning := pm.isRunning
 		ctx := pm.ctx
+		cfg := pm.config
 		isActive := true
-		if pm.config != nil {
-			isActive = pm.config.Output.Active
+		if cfg != nil {
+			isActive = cfg.Output.Active
 		}
 		pm.mu.Unlock()
 
@@ -1126,17 +1221,20 @@ func (pm *ProcessManager) monitor() {
 		}
 
 		if !isActive {
-			timer := time.NewTimer(500 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if cfg != nil && !cfg.Input.ChromiumSource.Active {
+				pm.manageOverlays(cfg)
+			}
+			if !sleepCtx(ctx, 500*time.Millisecond) {
 				return
-			case <-timer.C:
 			}
 			continue
 		}
 
+		runStart := time.Now()
 		action, finalModule, isMisconfig := pm.executeSingleRun(&lastBuildErr)
+		if time.Since(runStart) > 15*time.Second || action == monitorActionContinue {
+			backoff = 1 * time.Second
+		}
 
 		if isMisconfig && finalModule != "" {
 			log.Printf("Misconfiguration detected for module %s. Disabling the module.", finalModule)
@@ -1161,11 +1259,15 @@ func (pm *ProcessManager) monitor() {
 
 			if crashes <= 5 {
 				log.Printf("Module %s crashed %d times (executing quick retry in 1s).", finalModule, crashes)
-				time.Sleep(1 * time.Second)
+				if !sleepCtx(ctx, 1*time.Second) {
+					return
+				}
 				continue
 			} else if crashes <= 7 {
 				log.Printf("Module %s crashed %d times (executing delayed retry in 10s).", finalModule, crashes)
-				time.Sleep(10 * time.Second)
+				if !sleepCtx(ctx, 10*time.Second) {
+					return
+				}
 				continue
 			} else {
 				log.Printf("Module %s crashed %d times. Maximum retry threshold exceeded. Disabling module.", finalModule, crashes)
@@ -1180,11 +1282,15 @@ func (pm *ProcessManager) monitor() {
 		case monitorActionContinue:
 			continue
 		case monitorActionSleepConstant:
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 			continue
 		case monitorActionSleepExponential:
 			log.Printf("Restarting GStreamer pipeline in %v...", backoff)
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 
 			backoff *= 2
 			maxBackoff := 30 * time.Second
@@ -1196,12 +1302,15 @@ func (pm *ProcessManager) monitor() {
 }
 
 func (pm *ProcessManager) disableModule(module string) {
-	if module == "" || pm.config == nil {
+	if module == "" {
 		return
 	}
 
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	if pm.config == nil {
+		return
+	}
 
 	if module == "[chromium]" {
 		pm.config.Input.ChromiumSource.Active = false
@@ -1260,6 +1369,15 @@ func (pm *ProcessManager) executeSingleRun(lastBuildErr *string) (monitorAction,
 
 	if ctx.Err() != nil {
 		return monitorActionStop, "", false
+	}
+
+	pm.mu.Lock()
+	wasIntentional := pm.intentionalStop
+	pm.intentionalStop = false
+	pm.mu.Unlock()
+	if wasIntentional {
+		log.Println("GStreamer pipeline stopped intentionally (config reload or output toggle).")
+		return monitorActionContinue, "", false
 	}
 
 	errMsg := "GStreamer pipeline exited unexpectedly."
@@ -1339,12 +1457,31 @@ func (pm *ProcessManager) waitForProcess(ctx context.Context, cmd *exec.Cmd) (er
 // ReloadChromium provides a manual override to force a browser restart in case of critical rendering failures.
 func (pm *ProcessManager) ReloadChromium() {
 	pm.mu.Lock()
-	if cmd, exists := pm.overlayCmds[99]; exists && cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+	oldCmd := pm.overlayCmds[99]
+	if oldCmd != nil && oldCmd.Process != nil {
+		_ = oldCmd.Process.Signal(syscall.SIGTERM)
 		delete(pm.overlayCmds, 99)
 	}
 	cfg := pm.config
 	pm.mu.Unlock()
+
+	// Wait briefly for the previous Chromium process to release its profile SingletonLock
+	if oldCmd != nil && oldCmd.Process != nil {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if oldCmd.ProcessState != nil {
+				break
+			}
+			if err := oldCmd.Process.Signal(syscall.Signal(0)); err != nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if oldCmd.ProcessState == nil && oldCmd.Process.Signal(syscall.Signal(0)) == nil {
+			_ = oldCmd.Process.Kill()
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 
 	if cfg != nil {
 		pm.manageOverlays(cfg)

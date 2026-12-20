@@ -46,6 +46,13 @@ func (pm *ProcessManager) HasTemplateFile(name string) (bool, string) {
 	if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
 		return true, fileName
 	}
+	// Also check .yml sibling (ListFileTemplates strips both .yaml and .yml)
+	ymlName := strings.TrimSuffix(fileName, ".yaml") + ".yml"
+	if ymlName != fileName {
+		if info, err := os.Stat(filepath.Join(configDir, ymlName)); err == nil && !info.IsDir() {
+			return true, ymlName
+		}
+	}
 	// Also check exact base name if the caller stored a custom suffix.
 	rawBase := filepath.Base(strings.TrimSpace(name))
 	if rawBase != fileName && rawBase != "." && rawBase != ".." {
@@ -183,8 +190,12 @@ func (pm *ProcessManager) ReadTemplateFile(name string) ([]byte, error) {
 	}
 	configDir := filepath.Dir(resolveConfigPath())
 	candidates := []string{filepath.Join(configDir, fileName)}
+	ymlName := strings.TrimSuffix(fileName, ".yaml") + ".yml"
+	if ymlName != fileName {
+		candidates = append(candidates, filepath.Join(configDir, ymlName))
+	}
 	rawBase := filepath.Base(strings.TrimSpace(name))
-	if rawBase != fileName && rawBase != "." && rawBase != ".." {
+	if rawBase != fileName && rawBase != ymlName && rawBase != "." && rawBase != ".." {
 		candidates = append(candidates, filepath.Join(configDir, rawBase))
 	}
 	for _, p := range candidates {
