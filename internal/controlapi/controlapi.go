@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/user/VLX_VisionBridge/internal/engine"
+	"github.com/user/VLX_VisionBridge/internal/engine/mixer"
 	"github.com/user/VLX_VisionBridge/internal/models"
 )
 
@@ -55,6 +56,7 @@ func New(pm *engine.ProcessManager, dbConn *sql.DB, bindAddr, port, user, pass s
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/api/output", s.auth(s.handleOutput))
+	mux.HandleFunc("/api/output/encoding", s.auth(s.handleOutputEncoding))
 	mux.HandleFunc("/api/egress", s.auth(s.handleEgress))
 	mux.HandleFunc("/api/chromium/reload", s.auth(s.handleChromiumReload))
 	mux.HandleFunc("/api/layer", s.auth(s.handleLayer))
@@ -135,9 +137,11 @@ type layerStatus struct {
 
 type statusResponse struct {
 	Output struct {
-		Active     bool   `json:"active"`
-		Resolution string `json:"resolution"`
-		FPS        int    `json:"fps"`
+		Active      bool   `json:"active"`
+		Resolution  string `json:"resolution"`
+		FPS         int    `json:"fps"`
+		VideoPreset string `json:"video_preset"`
+		VideoTune   string `json:"video_tune"`
 	} `json:"output"`
 	Chromium struct {
 		Active bool `json:"active"`
@@ -191,6 +195,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp.Output.Active = cfg.Output.Active
 	resp.Output.Resolution = cfg.Output.Resolution
 	resp.Output.FPS = cfg.Output.FPS
+	resp.Output.VideoPreset = mixer.NormalizeVideoPreset(cfg.Output.VideoPreset)
+	resp.Output.VideoTune = mixer.NormalizeVideoTune(cfg.Output.VideoTune)
 	resp.Chromium.Active = cfg.Input.ChromiumSource.Active
 	resp.OverlayServerActive = cfg.Input.OverlayServerActive
 	resp.MediaFolderPath = cfg.Input.MediaFolderPath
@@ -240,6 +246,66 @@ func (s *Server) handleOutput(w http.ResponseWriter, r *http.Request) {
 		Payload: engine.ControlPayload{Enabled: req.Enabled},
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type encodingReq struct {
+	VideoTune   string `json:"video_tune"`
+	VideoPreset string `json:"video_preset"`
+}
+
+func (s *Server) handleOutputEncoding(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req encodingReq
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	rawTune := strings.TrimSpace(req.VideoTune)
+	rawPreset := strings.TrimSpace(req.VideoPreset)
+	if rawTune == "" && rawPreset == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "video_tune or video_preset is required"})
+		return
+	}
+
+	var tune, preset string
+	if rawTune != "" {
+		v, ok := mixer.ValidVideoTune(rawTune)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid video_tune (allowed: zerolatency, broadcast, broadcast-bframes)"})
+			return
+		}
+		tune = v
+	}
+	if rawPreset != "" {
+		v, ok := mixer.ValidVideoPreset(rawPreset)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid video_preset (allowed: ultrafast, superfast, veryfast, faster, fast, medium)"})
+			return
+		}
+		preset = v
+	}
+
+	if err := s.pm.SetOutputEncoding(tune, preset); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	cfg := s.pm.ConfigSnapshot()
+	if tune == "" {
+		tune = mixer.NormalizeVideoTune(cfg.Output.VideoTune)
+	}
+	if preset == "" {
+		preset = mixer.NormalizeVideoPreset(cfg.Output.VideoPreset)
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":           true,
+		"video_tune":   tune,
+		"video_preset": preset,
+	})
 }
 
 type egressReq struct {

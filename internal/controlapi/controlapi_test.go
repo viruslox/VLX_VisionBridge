@@ -211,3 +211,68 @@ func TestLayerPathUpdateWhileInactive(t *testing.T) {
 	assert.Contains(t, string(saved), "z3_active: false")
 	assert.Contains(t, string(saved), "webrtc.html?stream=cameraman_01")
 }
+
+func TestControlAPI_OutputEncoding(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "visionbridge.settings")
+	raw := `output:
+  active: true
+  resolution: "1920x1080"
+  fps: 30
+  video_preset: "veryfast"
+  video_tune: "zerolatency"
+`
+	require.NoError(t, os.WriteFile(cfgPath, []byte(raw), 0600))
+	t.Setenv("CONFIG_PATH", cfgPath)
+
+	pm := engine.NewProcessManager(nil)
+	initialCfg, err := config.LoadConfig(cfgPath)
+	require.NoError(t, err)
+	pm.UpdateConfig(initialCfg)
+	srv := New(pm, nil, "127.0.0.1", "0", "admin", "secret", nil)
+
+	// 1. GET /api/status includes normalized video_tune and video_preset
+	reqSt := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	reqSt.SetBasicAuth("admin", "secret")
+	wSt := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wSt, reqSt)
+	require.Equal(t, http.StatusOK, wSt.Code)
+	assert.Contains(t, wSt.Body.String(), `"video_tune":"zerolatency"`)
+	assert.Contains(t, wSt.Body.String(), `"video_preset":"veryfast"`)
+
+	// 2. POST /api/output/encoding with valid tune + preset persists atomically
+	body, _ := json.Marshal(map[string]string{
+		"video_tune":   "broadcast",
+		"video_preset": "faster",
+	})
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/output/encoding", bytes.NewReader(body))
+	reqPost.SetBasicAuth("admin", "secret")
+	wPost := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wPost, reqPost)
+	require.Equal(t, http.StatusOK, wPost.Code)
+	assert.Contains(t, wPost.Body.String(), `"video_tune":"broadcast"`)
+	assert.Contains(t, wPost.Body.String(), `"video_preset":"faster"`)
+
+	// File updated, while in-memory pm.config stays on old values until Watcher triggers UpdateConfig
+	reloaded, err := config.LoadConfig(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, "broadcast", reloaded.Output.VideoTune)
+	assert.Equal(t, "faster", reloaded.Output.VideoPreset)
+	assert.Equal(t, "zerolatency", pm.ConfigSnapshot().Output.VideoTune)
+
+	// 3. Invalid video_tune returns 400
+	badBody, _ := json.Marshal(map[string]string{"video_tune": "turbo-magic"})
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/output/encoding", bytes.NewReader(badBody))
+	reqBad.SetBasicAuth("admin", "secret")
+	wBad := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wBad, reqBad)
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
+
+	// 4. Invalid video_preset returns 400
+	badPreset, _ := json.Marshal(map[string]string{"video_preset": "placebo"})
+	reqBadP := httptest.NewRequest(http.MethodPost, "/api/output/encoding", bytes.NewReader(badPreset))
+	reqBadP.SetBasicAuth("admin", "secret")
+	wBadP := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(wBadP, reqBadP)
+	require.Equal(t, http.StatusBadRequest, wBadP.Code)
+}

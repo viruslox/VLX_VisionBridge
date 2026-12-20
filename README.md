@@ -152,6 +152,10 @@ VisionBridge is configured via a YAML settings file with six primary sections: `
 - `resolution` — final scaled output resolution.
 - `fps`, `video_bitrate`, `audio_bitrate`, `audio_sample_rate` — encode parameters (keyframe interval `key-int-max` is computed dynamically as `fps * 2`).
 - `video_preset` — GStreamer `x264enc` speed preset (default `veryfast`; options: `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`).
+- `video_tune` — GStreamer `x264enc` encoding profile (default `zerolatency`):
+  - `zerolatency` — minimum latency (~0 ms encoder buffer), lowest compression efficiency.
+  - `broadcast` — disables `tune=zerolatency` to enable MB-tree + 20-frame lookahead + 1 s VBV cap while keeping `bframes=0` (`PTS == DTS`, safest with MediaMTX / `ffmpeg -c copy`; ~0.7 s latency).
+  - `broadcast-bframes` — OBS-style broadcast profile with `bframes=2`, MB-tree, 20-frame lookahead, and 1 s VBV cap (~0.8 s latency).
 - `destinations` — array of output URIs (default `rtmp://127.0.0.1:1999/streamout` → local MediaMTX).
 
 ### `egress`

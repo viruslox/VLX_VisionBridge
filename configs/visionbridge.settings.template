@@ -15,6 +15,7 @@ output:
   fps: 30                               # Target output frames per second (keyframe interval key-int-max is dynamically set to fps * 2).
   video_bitrate: "8000k"                # Target H.264 video encoding bitrate (e.g., "6000k", "8000k").
   video_preset: "veryfast"              # GStreamer x264enc speed-preset ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium").
+  video_tune: "zerolatency"             # x264enc latency/quality profile: "zerolatency" (lowest lag), "broadcast" (MB-tree + lookahead, bframes=0, ~0.7s lag), "broadcast-bframes" (OBS-like bframes=2, highest sharpness).
   audio_bitrate: "160k"                 # Target AAC audio encoding bitrate (e.g., "128k", "160k").
   audio_sample_rate: 44100              # Target audio sample rate in Hz (e.g., 44100 or 48000).
   destinations:

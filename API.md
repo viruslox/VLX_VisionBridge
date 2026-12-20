@@ -112,8 +112,9 @@ The always-on Control API (used by `VLX_VisionBridge_frontend`) exposes the foll
 | Method & Path | Purpose |
 | :--- | :--- |
 | `GET /health` | Unauthenticated health check (`{"status":"ok"}`). |
-| `GET /api/status` | Full status of output, Chromium compositor, all 13 Z-layers (`z0`–`z12`), and configured egress targets (stream keys redacted). |
+| `GET /api/status` | Full status of output (including `video_tune` and `video_preset`), Chromium compositor, all 13 Z-layers (`z0`–`z12`), and configured egress targets (stream keys redacted). |
 | `POST /api/output` | Toggle `output.active` (`{"enabled":true}`). |
+| `POST /api/output/encoding` | Update `output.video_tune` (`zerolatency` \| `broadcast` \| `broadcast-bframes`) and/or `output.video_preset` (`ultrafast`..`medium`), persisting atomically and triggering a warm GStreamer restart without restarting Chromium. |
 | `GET /api/egress` | List configured MediaMTX egress targets (`name`, `path`, `enabled`, `configured`) without exposing stream keys. |
 | `POST /api/egress` | Switch a named egress target Live/Offline (`{"target":"twitch","enabled":true}`) via MediaMTX v3 REST API and persist to config. |
 | `POST /api/layer` | Toggle a Z-layer and optionally update its media path (`{"index":1,"enabled":true,"path":"webrtc.html?stream=cameraman_01"}`). |

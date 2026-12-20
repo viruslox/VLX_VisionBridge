@@ -48,14 +48,16 @@ func BuildOutputArgs(cfg *models.Config) ([]string, error) {
 
 		if strings.HasPrefix(strings.ToLower(dest), "srt://") {
 			args = append(args, "mpegtsmux", "name="+muxName)
-			args = append(args, "vtee.", "!", "queue", "!", muxName+".")
-			args = append(args, "atee.", "!", "queue", "!", muxName+".")
+			args = append(args, "vtee.", "!", "queue", "max-size-time=4000000000", "max-size-buffers=0", "max-size-bytes=0", "!", muxName+".")
+			args = append(args, "atee.", "!", "queue", "max-size-time=4000000000", "max-size-buffers=0", "max-size-bytes=0", "!", muxName+".")
 			args = append(args, muxName+".", "!", "srtsink", "uri="+escaped)
 		} else {
-			// Standard RTMP output. The rtmpsink node will now point to the local cleartext MediaMTX.
+			// Standard RTMP output. The rtmpsink node points to the local cleartext MediaMTX.
+			// Generous 4s muxer queues prevent audio queue saturation when x264enc uses
+			// lookahead / B-frames (broadcast modes) where video latency exceeds GStreamer's 1s default queue.
 			args = append(args, "flvmux", "name="+muxName, "streamable=true")
-			args = append(args, "vtee.", "!", "queue", "!", muxName+".video")
-			args = append(args, "atee.", "!", "queue", "!", muxName+".audio")
+			args = append(args, "vtee.", "!", "queue", "max-size-time=4000000000", "max-size-buffers=0", "max-size-bytes=0", "!", muxName+".video")
+			args = append(args, "atee.", "!", "queue", "max-size-time=4000000000", "max-size-buffers=0", "max-size-bytes=0", "!", muxName+".audio")
 			args = append(args, muxName+".", "!", "rtmpsink", "location="+escaped)
 		}
 	}

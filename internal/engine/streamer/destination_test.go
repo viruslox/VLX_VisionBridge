@@ -1,6 +1,11 @@
 package streamer
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/user/VLX_VisionBridge/internal/models"
+)
 
 func TestIsValidDestination(t *testing.T) {
 	tests := []struct {
@@ -41,5 +46,25 @@ func TestIsValidDestination(t *testing.T) {
 				t.Errorf("IsValidDestination(%q) = %v, want %v", tt.dest, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestBuildOutputArgs_SafeMuxerQueues(t *testing.T) {
+	cfg := &models.Config{
+		Output: models.OutputSettings{
+			Destinations: []string{
+				"rtmp://127.0.0.1:1999/streamout",
+				"srt://127.0.0.1:8891",
+			},
+		},
+	}
+	args, err := BuildOutputArgs(cfg)
+	if err != nil {
+		t.Fatalf("BuildOutputArgs returned error: %v", err)
+	}
+	for _, want := range []string{"max-size-time=4000000000", "max-size-buffers=0", "max-size-bytes=0"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("expected safe 4s muxer queue arg %q in %v", want, args)
+		}
 	}
 }

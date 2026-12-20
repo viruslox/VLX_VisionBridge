@@ -1141,6 +1141,7 @@ func (pm *ProcessManager) UpdateConfig(config *models.Config) {
 			pm.config.Output.FPS != config.Output.FPS ||
 			pm.config.Output.VideoBitrate != config.Output.VideoBitrate ||
 			pm.config.Output.VideoPreset != config.Output.VideoPreset ||
+			pm.config.Output.VideoTune != config.Output.VideoTune ||
 			pm.config.Output.AudioBitrate != config.Output.AudioBitrate ||
 			pm.config.Output.AudioSampleRate != config.Output.AudioSampleRate ||
 			strings.Join(pm.config.Output.Destinations, "|") != strings.Join(config.Output.Destinations, "|") {

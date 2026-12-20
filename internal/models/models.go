@@ -8,6 +8,7 @@ type OutputSettings struct {
 	FPS             int      `yaml:"fps"`
 	VideoBitrate    string   `yaml:"video_bitrate"`
 	VideoPreset     string   `yaml:"video_preset" json:"video_preset"`
+	VideoTune       string   `yaml:"video_tune" json:"video_tune"`
 	AudioBitrate    string   `yaml:"audio_bitrate"`
 	AudioSampleRate int      `yaml:"audio_sample_rate" json:"audio_sample_rate"`
 	Destinations    []string `yaml:"destinations"`

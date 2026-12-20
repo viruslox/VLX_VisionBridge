@@ -108,6 +108,16 @@ func TestDiffConfigs(t *testing.T) {
 	if !diff2.RequiresRestart {
 		t.Errorf("Expected requiresRestart=true for output change")
 	}
+
+	// Test case 3: Output video_tune change -> requires restart
+	newCfg3 := &models.Config{
+		Input:  oldCfg.Input,
+		Output: models.OutputSettings{Resolution: "1920x1080", FPS: 30, VideoTune: "broadcast"},
+	}
+	diff3 := DiffConfigs(oldCfg, newCfg3)
+	if !diff3.RequiresRestart {
+		t.Errorf("Expected requiresRestart=true for video_tune change")
+	}
 }
 
 func TestWatcher(t *testing.T) {

@@ -8,6 +8,44 @@ import (
 	"github.com/user/VLX_VisionBridge/internal/models"
 )
 
+// ValidVideoPreset reports whether preset is a supported x264enc speed-preset.
+func ValidVideoPreset(raw string) (string, bool) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "ultrafast", "superfast", "veryfast", "faster", "fast", "medium":
+		return p, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeVideoPreset returns a valid x264enc speed-preset, defaulting to "veryfast".
+func NormalizeVideoPreset(raw string) string {
+	if p, ok := ValidVideoPreset(raw); ok {
+		return p
+	}
+	return "veryfast"
+}
+
+// ValidVideoTune reports whether tune is a supported VisionBridge x264enc encoding profile.
+func ValidVideoTune(raw string) (string, bool) {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	switch t {
+	case "zerolatency", "broadcast", "broadcast-bframes":
+		return t, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeVideoTune returns a valid VisionBridge x264enc profile, defaulting to "zerolatency".
+func NormalizeVideoTune(raw string) string {
+	if t, ok := ValidVideoTune(raw); ok {
+		return t
+	}
+	return "zerolatency"
+}
+
 // BuildFilterComplex constructs a static, immutable GStreamer pipeline dynamically driven by configuration.
 func BuildFilterComplex(cfg *models.Config) ([]string, string, string, string) {
 	// Parse Video Resolution
@@ -32,13 +70,8 @@ func BuildFilterComplex(cfg *models.Config) ([]string, string, string, string) {
 	framerate := fmt.Sprintf("%d/1", fpsInt)
 	keyIntMax := fpsInt * 2 // Strict 2-second keyframe interval
 
-	// Normalize x264enc speed-preset (default to "veryfast" for broadcast quality)
-	videoPreset := strings.ToLower(strings.TrimSpace(cfg.Output.VideoPreset))
-	switch videoPreset {
-	case "ultrafast", "superfast", "veryfast", "faster", "fast", "medium":
-	default:
-		videoPreset = "veryfast"
-	}
+	videoPreset := NormalizeVideoPreset(cfg.Output.VideoPreset)
+	videoTune := NormalizeVideoTune(cfg.Output.VideoTune)
 
 	// Parse Audio Sample Rate (Default to 44100 to fix RTMP conflicts)
 	sampleRate := 44100
@@ -63,13 +96,43 @@ func BuildFilterComplex(cfg *models.Config) ([]string, string, string, string) {
 
 	// Video pipeline: Compositor -> Scale/Rate -> x264enc
 	args = append(args,
-	    "compositor", "name=comp", "background=black", "!",
-	    fmt.Sprintf("video/x-raw,width=%s,height=%s,framerate=%s", resWidth, resHeight, framerate), "!",
-	    "videoconvert", "!",
-	    "video/x-raw,format=I420,colorimetry=bt709", "!", // <--- BT.709 - LIMITED RANGE
-	    "x264enc", "tune=zerolatency", fmt.Sprintf("speed-preset=%s", videoPreset), fmt.Sprintf("bitrate=%s", vBitrate), fmt.Sprintf("key-int-max=%d", keyIntMax), "!", // <--- 2secs KEYFRAME
-	    "h264parse", "!", "tee", "name=vtee",
+		"compositor", "name=comp", "background=black", "!",
+		fmt.Sprintf("video/x-raw,width=%s,height=%s,framerate=%s", resWidth, resHeight, framerate), "!",
+		"videoconvert", "!",
+		"video/x-raw,format=I420,colorimetry=bt709", "!", // <--- BT.709 - LIMITED RANGE
+		"x264enc",
 	)
+	switch videoTune {
+	case "broadcast":
+		// High-quality IRL profile without B-frames (PTS == DTS always; MB-tree + 20-frame lookahead + VBV cap)
+		args = append(args,
+			fmt.Sprintf("speed-preset=%s", videoPreset),
+			fmt.Sprintf("bitrate=%s", vBitrate),
+			fmt.Sprintf("key-int-max=%d", keyIntMax),
+			"bframes=0",
+			"vbv-buf-capacity=1000",
+			"option-string=rc-lookahead=20",
+		)
+	case "broadcast-bframes":
+		// OBS-style broadcast profile with 2 B-frames + MB-tree + 20-frame lookahead + VBV cap
+		args = append(args,
+			fmt.Sprintf("speed-preset=%s", videoPreset),
+			fmt.Sprintf("bitrate=%s", vBitrate),
+			fmt.Sprintf("key-int-max=%d", keyIntMax),
+			"bframes=2",
+			"vbv-buf-capacity=1000",
+			"option-string=rc-lookahead=20",
+		)
+	default:
+		// Lowest-latency profile (default, identical to legacy VisionBridge behavior)
+		args = append(args,
+			"tune=zerolatency",
+			fmt.Sprintf("speed-preset=%s", videoPreset),
+			fmt.Sprintf("bitrate=%s", vBitrate),
+			fmt.Sprintf("key-int-max=%d", keyIntMax),
+		)
+	}
+	args = append(args, "!", "h264parse", "!", "tee", "name=vtee")
 
 	// Audio pipeline: Mixer -> Resample -> AAC
 	args = append(args,

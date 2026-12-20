@@ -485,6 +485,45 @@ func (pm *ProcessManager) writeSettingsScalar(keys []string, value string) error
 	})
 }
 
+// SetOutputEncoding atomically updates output.video_tune and/or output.video_preset
+// in visionbridge.settings. The config watcher picks up the change and performs a
+// clean warm-restart of GStreamer without restarting Chromium.
+func (pm *ProcessManager) SetOutputEncoding(videoTune, videoPreset string) error {
+	if videoTune == "" && videoPreset == "" {
+		return nil
+	}
+	return pm.mutateConfigYAML(func(node *yaml.Node) error {
+		doc := node
+		if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+			doc = doc.Content[0]
+		}
+		outMap := mappingValue(doc, "output")
+		if outMap == nil {
+			return fmt.Errorf("live config has no output block")
+		}
+		upsertScalar := func(key, val string) {
+			for i := 0; i+1 < len(outMap.Content); i += 2 {
+				if outMap.Content[i].Value == key {
+					outMap.Content[i+1].Tag = ""
+					outMap.Content[i+1].Value = val
+					return
+				}
+			}
+			outMap.Content = append(outMap.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: key},
+				&yaml.Node{Kind: yaml.ScalarNode, Value: val},
+			)
+		}
+		if videoTune != "" {
+			upsertScalar("video_tune", videoTune)
+		}
+		if videoPreset != "" {
+			upsertScalar("video_preset", videoPreset)
+		}
+		return nil
+	})
+}
+
 // SetLayerGeometry atomically updates zN_x, zN_y, zN_width, and zN_height in
 // visionbridge.settings. A nil pointer writes YAML null (Fullscreen / 0 default).
 func (pm *ProcessManager) SetLayerGeometry(index int, x, y, width, height *int) error {

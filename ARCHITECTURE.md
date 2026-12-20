@@ -163,7 +163,7 @@ SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Se
 The service is fully configured via `visionbridge.settings` (default `/opt/VLX_VisionBridge/etc/visionbridge.settings`; overridable via the `CONFIG_PATH` environment variable). A `Config Watcher` (`fsnotify`) monitors the file, and a diffing step selects the action:
 
 - **RequiresFilterUpdate** — Z-layer property changes (`z0..z12` `active`, `path`, `x`, `y`, `width`, `height`, `volume`, and `input.bg_color`) follow the SSOT pattern (YAML write → watcher → WebSocket broadcast) for zero-CPU DOM manipulation without restarting GStreamer.
-- **RequiresRestart** — structural changes (`output.resolution`, `output.fps`, `output.video_bitrate`, `output.audio_bitrate`, `output.video_preset`, `output.destinations`, `input.resolution`, `input.framerate`, `chromium_source.active`) terminate the active `gst-launch-1.0` process so the supervisor loop immediately respawns it with the new encoding parameters.
+- **RequiresRestart** — structural changes (`output.resolution`, `output.fps`, `output.video_bitrate`, `output.audio_bitrate`, `output.video_preset`, `output.video_tune`, `output.destinations`, `input.resolution`, `input.framerate`, `chromium_source.active`) terminate the active `gst-launch-1.0` process so the supervisor loop immediately respawns it with the new encoding parameters.
 
 ## Input pipeline — HTML overlays (`chromium_source`)
 

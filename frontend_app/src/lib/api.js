@@ -11,6 +11,10 @@ export function toggleOutput(enabled) {
   return post("api/output", { enabled });
 }
 
+export function setOutputEncoding(videoTune, videoPreset) {
+  return post("api/output/encoding", { video_tune: videoTune, video_preset: videoPreset });
+}
+
 export function toggleEgress(target, enabled) {
   return post("api/egress", { target, enabled });
 }

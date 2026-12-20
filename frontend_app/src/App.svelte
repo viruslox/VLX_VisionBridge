@@ -1,11 +1,11 @@
 <script>
   import { onMount, onDestroy } from "svelte";
-  import { getStatus, toggleOutput, toggleEgress, reloadChromium, toggleLayer, setLayerGeometry, setVolume, listMedia, shutdown } from "./lib/api.js";
+  import { getStatus, toggleOutput, setOutputEncoding, toggleEgress, reloadChromium, toggleLayer, setLayerGeometry, setVolume, listMedia, shutdown } from "./lib/api.js";
   import Templates from "./lib/Templates.svelte";
   import SystemStatus from "./lib/SystemStatus.svelte";
 
   let status = $state({
-    output: { active: false, resolution: "", fps: 0 },
+    output: { active: false, resolution: "", fps: 0, video_preset: "veryfast", video_tune: "zerolatency" },
     chromium: { active: false },
     overlay_server_active: false,
     media_folder_path: "/opt/VLX_VisionBridge/media",
@@ -25,6 +25,11 @@
   let pathEdit = $state({});
   let openGeomLayer = $state(null);
   let geomEdit = $state({ x: "", y: "", width: "", height: "" });
+  let encodingEdit = $state({ tune: null, preset: null });
+  let encodingDirty = $derived(
+    (encodingEdit.tune !== null && encodingEdit.tune !== (status.output.video_tune || "zerolatency")) ||
+    (encodingEdit.preset !== null && encodingEdit.preset !== (status.output.video_preset || "veryfast"))
+  );
 
   async function refresh() {
     try {
@@ -56,6 +61,23 @@
     try {
       await toggleOutput(!status.output.active);
       await refresh();
+    } catch (e) {
+      error = e.message || String(e);
+    }
+    busy = false;
+  }
+
+  async function onApplyEncoding() {
+    const tune = encodingEdit.tune ?? (status.output.video_tune || "zerolatency");
+    const preset = encodingEdit.preset ?? (status.output.video_preset || "veryfast");
+    busy = true;
+    try {
+      const res = await setOutputEncoding(tune, preset);
+      status.output.video_tune = res.video_tune || tune;
+      status.output.video_preset = res.video_preset || preset;
+      encodingEdit = { tune: null, preset: null };
+      error = "";
+      setTimeout(refresh, 500);
     } catch (e) {
       error = e.message || String(e);
     }
@@ -247,6 +269,46 @@
           {status.output.active ? "ON" : "OFF"}
         </button>
       </div>
+      <div class="row encoding-row">
+        <span class="dot" class:on={(status.output.video_tune || "zerolatency") !== "zerolatency"}></span>
+        <span class="name">Encoding (x264)</span>
+        <div class="encoding-controls">
+          <select
+            aria-label="x264 encoding profile"
+            disabled={busy}
+            value={encodingEdit.tune ?? (status.output.video_tune || "zerolatency")}
+            onchange={(e) => (encodingEdit = { ...encodingEdit, tune: e.target.value })}
+            title="Encoding profile (zerolatency = min lag; broadcast = MB-tree + lookahead, bframes=0; broadcast-bframes = OBS-like bframes=2)"
+          >
+            <option value="zerolatency">Zero-Latency (low lag)</option>
+            <option value="broadcast">Broadcast (MB-tree, no B-frames)</option>
+            <option value="broadcast-bframes">Broadcast + B-frames (OBS-like)</option>
+          </select>
+          <select
+            aria-label="x264 speed preset"
+            disabled={busy}
+            value={encodingEdit.preset ?? (status.output.video_preset || "veryfast")}
+            onchange={(e) => (encodingEdit = { ...encodingEdit, preset: e.target.value })}
+            title="x264 speed-preset (slower = sharper video, higher CPU)"
+          >
+            <option value="ultrafast">ultrafast</option>
+            <option value="superfast">superfast</option>
+            <option value="veryfast">veryfast</option>
+            <option value="faster">faster</option>
+            <option value="fast">fast</option>
+            <option value="medium">medium</option>
+          </select>
+        </div>
+        <button
+          class="toggle"
+          class:active={encodingDirty}
+          disabled={busy || !encodingDirty}
+          onclick={onApplyEncoding}
+          title="Save encoding profile and warm-restart GStreamer (~1s) without restarting Chromium"
+        >
+          Apply
+        </button>
+      </div>
       <div class="row">
         <span class="dot" class:on={status.chromium.active}></span>
         <span class="name">Chromium compositor</span>
@@ -425,6 +487,20 @@
   .meta {
     font-size: 0.8rem;
     opacity: 0.65;
+  }
+  .encoding-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .encoding-controls select {
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    font-size: 0.82rem;
+    font-family: inherit;
+    cursor: pointer;
   }
   .toggle.active {
     border-color: #37b24d;

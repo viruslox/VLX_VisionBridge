@@ -197,6 +197,7 @@ func outputsRequireRestart(old, new models.OutputSettings) bool {
 		old.FPS != new.FPS ||
 		old.VideoBitrate != new.VideoBitrate ||
 		old.VideoPreset != new.VideoPreset ||
+		old.VideoTune != new.VideoTune ||
 		old.AudioBitrate != new.AudioBitrate ||
 		old.AudioSampleRate != new.AudioSampleRate {
 		return true
