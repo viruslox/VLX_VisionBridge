@@ -2,7 +2,9 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/user/VLX_VisionBridge/internal/db"
 	"gopkg.in/yaml.v3"
@@ -99,10 +102,26 @@ func (pm *ProcessManager) StartConnectorListener() {
 
 	log.Printf("IPC socket active. Listening for control directives on %s", sockPath)
 
+	// Close the listener cleanly when ProcessManager.Stop() cancels pm.ctx.
+	pm.mu.Lock()
+	ctx := pm.ctx
+	pm.mu.Unlock()
+	if ctx != nil {
+		go func() {
+			<-ctx.Done()
+			_ = listener.Close()
+		}()
+	}
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) || (ctx != nil && ctx.Err() != nil) {
+				log.Printf("IPC socket listener %s stopped cleanly.", sockPath)
+				return
+			}
 			log.Printf("Failed to accept inbound vlx_control connection stream: %v", err)
+			time.Sleep(50 * time.Millisecond)
 			continue
 		}
 
@@ -112,7 +131,7 @@ func (pm *ProcessManager) StartConnectorListener() {
 			for {
 				var cmd ControlCommand
 				if err := decoder.Decode(&cmd); err != nil {
-					if err.Error() != "EOF" {
+					if !errors.Is(err, io.EOF) {
 						log.Printf("JSON payload decoding failure from vlx_control IPC: %v", err)
 					}
 					break
@@ -128,6 +147,15 @@ func (pm *ProcessManager) StartConnectorListener() {
 	}
 }
 
+// parseLayerIndex validates a Z-layer numeric index in [0, 12].
+func parseLayerIndex(raw string) (int, bool) {
+	idx, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || idx < 0 || idx > 12 {
+		return 0, false
+	}
+	return idx, true
+}
+
 func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 	if cmd.Action == "set_input_state" && cmd.Target == "stream" {
 		pm.mu.Lock()
@@ -136,10 +164,13 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 			pm.config.Output.Active = cmd.Payload.Enabled
 		}
 
-		// Hard termination of FFmpeg process to immediately halt stream broadcast
+		// Hard termination of GStreamer process to immediately halt stream broadcast
 		if !cmd.Payload.Enabled && pm.cmd != nil && pm.cmd.Process != nil {
-			log.Println("Executing SIGKILL on active FFmpeg process to terminate stream transmission...")
-			pm.cmd.Process.Kill()
+			log.Println("Executing SIGKILL on active GStreamer process to terminate stream transmission...")
+			_ = pm.cmd.Process.Kill()
+		}
+		if pm.cond != nil {
+			pm.cond.Broadcast()
 		}
 		pm.mu.Unlock()
 
@@ -152,7 +183,12 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 	if cmd.Action == "set_input_state" {
 		if strings.HasPrefix(cmd.Target, "overlay@layer") {
 			idStr := strings.TrimPrefix(cmd.Target, "overlay@layer")
-			zLayer := "z" + idStr
+			layerIdx, ok := parseLayerIndex(idStr)
+			if !ok {
+				log.Printf("Rejected invalid overlay layer target: %q", cmd.Target)
+				return
+			}
+			zLayer := fmt.Sprintf("z%d", layerIdx)
 
 			err := pm.mutateConfigYAML(func(node *yaml.Node) error {
 				chromMap := findChromiumSourceNode(node)
@@ -183,8 +219,22 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 
 		} else if strings.HasPrefix(cmd.Target, "volume@layer") {
 			idStr := strings.TrimPrefix(cmd.Target, "volume@layer")
-			zLayer := "z" + idStr
-			vol, _ := strconv.Atoi(cmd.Payload.Text)
+			layerIdx, ok := parseLayerIndex(idStr)
+			if !ok {
+				log.Printf("Rejected invalid volume layer target: %q", cmd.Target)
+				return
+			}
+			vol, err := strconv.Atoi(strings.TrimSpace(cmd.Payload.Text))
+			if err != nil {
+				log.Printf("Rejected non-numeric volume %q for target %q", cmd.Payload.Text, cmd.Target)
+				return
+			}
+			if vol < 0 {
+				vol = 0
+			} else if vol > 100 {
+				vol = 100
+			}
+			zLayer := fmt.Sprintf("z%d", layerIdx)
 			wsCmd := map[string]interface{}{
 				"layer":  zLayer,
 				"action": "volume",
@@ -192,7 +242,7 @@ func (pm *ProcessManager) handleControlCommand(cmd ControlCommand) {
 			}
 			pm.broadcastWSMessage(wsCmd)
 
-			if err := pm.writeSettingsScalar([]string{"input", "chromium_source", fmt.Sprintf("%s_volume", zLayer)}, cmd.Payload.Text); err != nil {
+			if err := pm.writeSettingsScalar([]string{"input", "chromium_source", fmt.Sprintf("%s_volume", zLayer)}, strconv.Itoa(vol)); err != nil {
 				log.Printf("Failed to persist layer %s volume to configuration file: %v", zLayer, err)
 			}
 		}

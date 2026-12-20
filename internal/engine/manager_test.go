@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -236,5 +238,72 @@ func TestIsLocalOverlayOriginAndHelpers(t *testing.T) {
 	}
 	if got := jsStringLiteral(`/opt/media/"quoted"\dir`); got != `"/opt/media/\"quoted\"\\dir"` {
 		t.Errorf("jsStringLiteral = %s", got)
+	}
+}
+
+func TestConnector_ValidatesLayerAndVolumeAndStopsCleanly(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "visionbridge.settings")
+	initialYAML := "input:\n  chromium_source:\n    z1_active: false\n    z1_volume: 50\n"
+	if err := os.WriteFile(cfgPath, []byte(initialYAML), 0600); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+	t.Setenv("CONFIG_PATH", cfgPath)
+
+	pm := NewProcessManager(nil)
+
+	// Invalid volume string must be rejected without corrupting YAML
+	pm.handleControlCommand(ControlCommand{
+		Action:  "set_input_state",
+		Target:  "volume@layer1",
+		Payload: ControlPayload{Text: "not-a-number"},
+	})
+	raw, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(raw), "z1_volume: 50") {
+		t.Fatalf("invalid volume corrupted config:\n%s", string(raw))
+	}
+
+	// Out-of-range layer index must be rejected
+	pm.handleControlCommand(ControlCommand{
+		Action:  "set_input_state",
+		Target:  "overlay@layer99",
+		Payload: ControlPayload{Enabled: true},
+	})
+
+	// Valid volume > 100 must be clamped to 100
+	pm.handleControlCommand(ControlCommand{
+		Action:  "set_input_state",
+		Target:  "volume@layer1",
+		Payload: ControlPayload{Text: "150"},
+	})
+	raw, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(raw), "z1_volume: 100") {
+		t.Fatalf("expected clamped z1_volume: 100, got:\n%s", string(raw))
+	}
+
+	// StartConnectorListener must exit promptly when ctx is cancelled
+	ctx, cancel := context.WithCancel(context.Background())
+	pm.ctx = ctx
+	pm.cancel = cancel
+	pm.config = &models.Config{
+		Connector: models.ConnectorSettings{
+			IPCControlIn:  true,
+			ControlSocket: filepath.Join(tmpDir, "test_control.sock"),
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		pm.StartConnectorListener()
+		close(done)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("StartConnectorListener did not stop cleanly on context cancellation")
 	}
 }
