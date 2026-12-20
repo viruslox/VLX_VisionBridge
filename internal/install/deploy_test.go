@@ -72,3 +72,40 @@ func TestRunDoctor_VisionBridge_DetectsLingeringPermsAndDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFileAtomicTightensPermissionsAndMediaMTXUnitAgreement(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "visionbridge.settings")
+	if err := os.WriteFile(cfgPath, []byte("a: 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(cfgPath, []byte("a: 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("expected writeFileAtomic to tighten 0644 -> 0600, got %04o", info.Mode().Perm())
+	}
+
+	// Verify RunDoctor agrees with resolveMediaMTXEgressUnitParams (no false drift)
+	systemdDir := t.TempDir()
+	baseDir := t.TempDir()
+	egressUser, egressCfg := resolveMediaMTXEgressUnitParams("visionbridge", baseDir)
+	unitContent := GenerateMediaMTXEgressSystemdUnit(egressUser, "/opt/mediamtx", egressCfg)
+	if err := os.WriteFile(filepath.Join(systemdDir, "visionbridge-mediamtx.service"), []byte(unitContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	findings := RunDoctor(DeployOptions{
+		SourceDir:  t.TempDir(),
+		BaseDir:    baseDir,
+		SystemdDir: systemdDir,
+	}, "visionbridge", true)
+	for _, f := range findings {
+		if strings.Contains(f.Message, "visionbridge-mediamtx.service differs") {
+			t.Fatalf("unexpected false-positive drift on visionbridge-mediamtx.service: %+v", f)
+		}
+	}
+}

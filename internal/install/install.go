@@ -40,11 +40,13 @@ func getEligibleUsers() []string {
 }
 
 // writeFileAtomic writes data to path via a sibling temp file + atomic rename,
-// preserving existing file permissions when the destination already exists.
+// tightening overly permissive modes down to defaultPerm when upgrading existing files.
 func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 	perm := defaultPerm
 	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+		if narrowed := info.Mode().Perm() & defaultPerm; narrowed != 0 {
+			perm = narrowed
+		}
 	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")
@@ -699,7 +701,24 @@ func SyncSystemdUnitFile(unitPath, content string) (string, bool, error) {
 	return "created", true, nil
 }
 
-func generateSystemdService(selectedUser, installBase string, frontendInstalled bool) {
+// resolveMediaMTXEgressUnitParams resolves the exact service user and config path
+// used for visionbridge-mediamtx.service so RunDoctor and generateSystemdService always agree.
+func resolveMediaMTXEgressUnitParams(selectedUser, installBase string) (egressUser, egressCfg string) {
+	egressCfg = filepath.Join(installBase, "etc", "mediamtx_visionbridge.settings")
+	if _, cfgErr := os.Stat(egressCfg); cfgErr != nil {
+		egressCfg = "/opt/mediamtx/mediamtx_visionbridge.settings"
+	}
+	egressUser = selectedUser
+	if exec.Command("id", "-u", "frameflow").Run() == nil {
+		egressUser = "frameflow"
+	}
+	return egressUser, egressCfg
+}
+
+func generateSystemdService(selectedUser, installBase, systemdDir string, frontendInstalled bool) {
+	if systemdDir == "" {
+		systemdDir = "/etc/systemd/system"
+	}
 	fmt.Println("Synchronizing systemd units for user:", selectedUser)
 
 	updatedUnits := make([]string, 0, 3)
@@ -716,7 +735,7 @@ func generateSystemdService(selectedUser, installBase string, frontendInstalled 
 	}
 
 	syncUnit(
-		"/etc/systemd/system/visionbridge.service",
+		filepath.Join(systemdDir, "visionbridge.service"),
 		"visionbridge.service",
 		GenerateBackendSystemdUnit(selectedUser, installBase),
 	)
@@ -724,7 +743,7 @@ func generateSystemdService(selectedUser, installBase string, frontendInstalled 
 	if frontendInstalled {
 		frontendSettings := filepath.Join(installBase, "etc", "frontend.settings")
 		syncUnit(
-			"/etc/systemd/system/visionbridge-frontend.service",
+			filepath.Join(systemdDir, "visionbridge-frontend.service"),
 			"visionbridge-frontend.service",
 			GenerateFrontendSystemdUnit(selectedUser, installBase, frontendSettings),
 		)
@@ -733,16 +752,9 @@ func generateSystemdService(selectedUser, installBase string, frontendInstalled 
 	// If the single-instance MediaMTX egress unit is already deployed on this host,
 	// keep its hardening directives synchronized on every install/upgrade without
 	// interfering with legacy mediamtx_live/mediamtx_offline units.
-	egressUnitPath := "/etc/systemd/system/visionbridge-mediamtx.service"
+	egressUnitPath := filepath.Join(systemdDir, "visionbridge-mediamtx.service")
 	if _, err := os.Stat(egressUnitPath); err == nil {
-		egressCfg := filepath.Join(installBase, "etc", "mediamtx_visionbridge.settings")
-		if _, cfgErr := os.Stat(egressCfg); cfgErr != nil {
-			egressCfg = "/opt/mediamtx/mediamtx_visionbridge.settings"
-		}
-		egressUser := selectedUser
-		if exec.Command("id", "-u", "frameflow").Run() == nil {
-			egressUser = "frameflow"
-		}
+		egressUser, egressCfg := resolveMediaMTXEgressUnitParams(selectedUser, installBase)
 		syncUnit(
 			egressUnitPath,
 			"visionbridge-mediamtx.service",
@@ -757,9 +769,6 @@ func generateSystemdService(selectedUser, installBase string, frontendInstalled 
 		for _, u := range updatedUnits {
 			if err := exec.Command("systemctl", "enable", u).Run(); err != nil {
 				log.Printf("Warning: Failed to enable %s: %v", u, err)
-			}
-			if exec.Command("systemctl", "is-active", "--quiet", u).Run() == nil {
-				fmt.Printf("  Note: %s is currently active with an older unit definition — run: systemctl restart %s\n", u, u)
 			}
 		}
 	}

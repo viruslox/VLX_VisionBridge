@@ -302,8 +302,9 @@ func RunDoctor(opts DeployOptions, serviceUser string, isUpdate bool) []Finding 
 			GenerateFrontendSystemdUnit(effectiveUser, opts.BaseDir, frontendSettings))
 	}
 	if _, err := os.Stat(filepath.Join(opts.SystemdDir, "visionbridge-mediamtx.service")); err == nil {
+		egressUser, egressCfg := resolveMediaMTXEgressUnitParams(effectiveUser, opts.BaseDir)
 		checkUnitDrift(&findings, filepath.Join(opts.SystemdDir, "visionbridge-mediamtx.service"),
-			GenerateMediaMTXEgressSystemdUnit(effectiveUser, "/opt/mediamtx", filepath.Join(opts.BaseDir, "etc", "mediamtx_visionbridge.settings")))
+			GenerateMediaMTXEgressSystemdUnit(egressUser, "/opt/mediamtx", egressCfg))
 	}
 
 	return findings
@@ -561,7 +562,7 @@ func RunDeploy(opts DeployOptions) error {
 		promptChromiumInstall()
 	}
 
-	generateSystemdService(selectedUser, installBase, frontendInstalled)
+	generateSystemdService(selectedUser, installBase, opts.SystemdDir, frontendInstalled)
 
 	fmt.Println("\n--- Post-Deploy Verification ---")
 	postFindings := RunDoctor(opts, selectedUser, true)
